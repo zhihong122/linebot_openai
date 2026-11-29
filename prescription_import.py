@@ -1,6 +1,7 @@
 """Validate OCR prescription facts and write them under the upload's patient."""
 
 from datetime import date, time, timedelta
+from decimal import Decimal
 import re
 import unicodedata
 
@@ -69,6 +70,20 @@ def daily_times(item, course_days, dose):
     return slots if len({clock for clock, _ in slots}) == count else []
 
 
+def printed_quantity(value):
+    value = printed_text(value, 40)
+    if value is None:
+        return None, None
+    match = re.fullmatch(
+        r"([0-9]{1,7}(?:\.[0-9]{1,4})?)\s*(錠|粒|顆|包|袋|瓶|支|份|貼|mL|毫升)",
+        unicodedata.normalize("NFKC", value), re.IGNORECASE,
+    )
+    if not match or Decimal(match[1]) <= 0:
+        return None, None
+    unit = "mL" if match[2].lower() in {"ml", "毫升"} else match[2]
+    return Decimal(match[1]), unit
+
+
 def import_prescription(cursor, scan_id, facts, today):
     """Caller owns the transaction and has locked the scan row."""
     if not isinstance(facts, dict):
@@ -109,6 +124,10 @@ def import_prescription(cursor, scan_id, facts, today):
             course_days = None
         end = issued + timedelta(days=course_days - 1) if course_days else None
         slots = daily_times(item, course_days, dose)
+        total_quantity, quantity_unit = printed_quantity(item.get("total_quantity"))
+        dose_quantity, dose_unit = printed_quantity(dose)
+        if dose_unit != quantity_unit:
+            dose_quantity = None
         cursor.execute(
             """SELECT id FROM medications
                WHERE patient_id = %s AND COALESCE(dispense_date, start_date) = %s
@@ -123,10 +142,12 @@ def import_prescription(cursor, scan_id, facts, today):
         cursor.execute(
             """INSERT INTO medications (
                    patient_id, medication_name, dosage, instructions, dispense_date,
-                   start_date, end_date, course_days, times_per_day, is_active
-               ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                   start_date, end_date, course_days, times_per_day, is_active,
+                   total_quantity, dose_per_time, quantity_unit
+               ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
             (patient_id, medication, strength, instructions, issued, issued, end,
-             course_days, len(slots) or None, end is None or end >= today),
+             course_days, len(slots) or None, end is None or end >= today,
+             total_quantity, dose_quantity, quantity_unit),
         )
         medication_id = cursor.fetchone()[0]
         added += 1
@@ -136,8 +157,8 @@ def import_prescription(cursor, scan_id, facts, today):
                 """INSERT INTO medication_schedules (
                        medication_id, schedule_time, meal_slot, dose_amount,
                        starts_on, ends_on, weekdays, is_active
-                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (medication_id, clock, slot, dose, issued, end, list(range(1, 8)), end >= today),
+                   ) VALUES (%s,%s,%s,%s,%s,%s,%s,TRUE)""",
+                (medication_id, clock, slot, dose, issued, end, list(range(1, 8))),
             )
             scheduled += 1
 

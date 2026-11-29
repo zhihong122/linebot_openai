@@ -1,5 +1,7 @@
 import json
 from datetime import date, datetime, time
+from decimal import Decimal, InvalidOperation
+import math
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -17,7 +19,7 @@ class PrescriptionImportTests(unittest.TestCase):
             "patient_name": "王 小明", "prescribed_on": "民國115年11月27日",
             "medications": [{
                 "name": "Example", "strength": "5 mg", "instructions": "每日早餐服用",
-                "dose": "1 錠", "course_days": 7, "daily": True,
+                "dose": "1 錠", "total_quantity": "7 錠", "course_days": 7, "daily": True,
                 "as_needed": False, "times_per_day": 1, "times": ["breakfast"],
             }],
         }
@@ -36,9 +38,10 @@ class PrescriptionImportTests(unittest.TestCase):
         calls = self.cursor.execute.call_args_list
         self.assertEqual(calls[0].args[1], ("scan",))
         self.assertEqual(calls[2].args[1][0], "patient")
+        self.assertEqual(calls[2].args[1][-3:], (Decimal("7"), Decimal("1"), "錠"))
         self.assertEqual(calls[3].args[1], (
             "med", time(8), "breakfast", "1 錠", date(2026, 11, 27),
-            date(2026, 12, 3), [1, 2, 3, 4, 5, 6, 7], True,
+            date(2026, 12, 3), [1, 2, 3, 4, 5, 6, 7],
         ))
 
     def test_rejects_old_future_or_unreadable_dates(self):
@@ -88,3 +91,17 @@ class PrescriptionImportTests(unittest.TestCase):
         self.assertEqual(result["prescription_import"], {"status": "failed"})
         self.assertEqual(json.loads(self.cursor.execute.call_args.args[1][1]), result)
         connection.commit.assert_called_once()
+
+    def test_elapsed_schedule_and_reported_balance_are_independent(self):
+        namespace = dict(Decimal=Decimal, InvalidOperation=InvalidOperation, math=math)
+        load_function("_to_decimal", namespace)
+        inventory = load_function("_medication_inventory_values", namespace)
+        row = dict(total_quantity=Decimal("7"), dose_per_time=Decimal("1"), times_per_day=1,
+                   elapsed_schedule_slots=2, consumed_quantity=0)
+        balance = inventory(row, self.today)
+        self.assertEqual(balance["planned_remaining"], Decimal("5"))
+        self.assertEqual(balance["recorded_remaining"], Decimal("7"))
+        row.update(elapsed_schedule_slots=3, consumed_quantity=1)
+        balance = inventory(row, self.today)
+        self.assertEqual(balance["planned_remaining"], Decimal("4"))
+        self.assertEqual(balance["recorded_remaining"], Decimal("6"))

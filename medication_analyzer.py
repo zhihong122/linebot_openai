@@ -74,10 +74,11 @@ ANALYSIS_PROMPT = """你是一個專門辨識臺灣醫療院所藥袋、處方�
 PRESCRIPTION_SEPARATOR = "\n<<<PRESCRIPTION_JSON>>>"
 PRESCRIPTION_INSTRUCTIONS = """
 13 個欄位全部輸出後，另起一行輸出 <<<PRESCRIPTION_JSON>>>，下一行輸出單一 JSON 物件，不加 Markdown：
-{"patient_name":null,"prescribed_on":null,"medications":[{"name":null,"strength":null,"instructions":null,"dose":null,"course_days":null,"daily":null,"as_needed":null,"times_per_day":null,"times":[]}]}
+{"patient_name":null,"prescribed_on":null,"medications":[{"name":null,"strength":null,"instructions":null,"dose":null,"total_quantity":null,"course_days":null,"daily":null,"as_needed":null,"times_per_day":null,"times":[]}]}
 此 JSON 供開藥資訊匯入，與上方 13 個顯示欄位分開。只抄圖片明確可見的內容，無法確認填 null。
 patient_name 必須是病患完整姓名；prescribed_on 必須是圖片標為開藥、處方或調劑的完整日期，照抄年、月、日。多個日期不一致或無法確定歸屬時填 null。不要用出生、回診、有效期限或拍照日期。
 列出每種可區分的藥物，name 放藥名，strength 放原文單位含量，instructions 放該藥完整用法，dose 放原文單次用量及單位。course_days 必須是明示療程天數的整數。
+total_quantity 只填該藥明示的調劑總量與單位，例如「7 錠」。不得用療程或單次量推算，也不得填每錠含量。
 daily 僅在確認每日固定服用時填 true；as_needed 僅在明確為固定用藥時填 false。times_per_day 必須是明示的每日次數整數。
 times 只抄明示時點，24 小時制 HH:MM，或明示的早／早餐、午／午餐、晚／晚餐、睡前對應為 breakfast、lunch、dinner、bedtime。不可用頻率、餐前後、每幾小時推算時點；無法確認則留空。
 """
