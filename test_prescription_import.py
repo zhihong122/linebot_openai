@@ -1,0 +1,90 @@
+import json
+from datetime import date, datetime, time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from medication_analyzer import PRESCRIPTION_SEPARATOR, split_prescription_output
+from prescription_import import import_prescription
+from test_image_role_integration import load_function
+
+
+class PrescriptionImportTests(unittest.TestCase):
+    today = date(2026, 11, 29)
+
+    def setUp(self):
+        self.facts = {
+            "patient_name": "王 小明", "prescribed_on": "民國115年11月27日",
+            "medications": [{
+                "name": "Example", "strength": "5 mg", "instructions": "每日早餐服用",
+                "dose": "1 錠", "course_days": 7, "daily": True,
+                "as_needed": False, "times_per_day": 1, "times": ["breakfast"],
+            }],
+        }
+        self.cursor = Mock()
+
+    def test_ocr_metadata_stays_out_of_visible_result(self):
+        output = "辨識結果" + PRESCRIPTION_SEPARATOR + json.dumps(self.facts)
+        self.assertEqual(split_prescription_output(output), ("辨識結果", self.facts))
+        self.assertEqual(split_prescription_output(output[:-2]), ("辨識結果", None))
+        self.assertEqual(split_prescription_output("舊格式"), ("舊格式", None))
+
+    def test_creates_records_for_scan_patient_and_inclusive_course(self):
+        self.cursor.fetchone.side_effect = [("patient", "王小明"), None, ("med",)]
+        summary = import_prescription(self.cursor, "scan", self.facts, self.today)
+        self.assertEqual((summary["added"], summary["scheduled"]), (1, 1))
+        calls = self.cursor.execute.call_args_list
+        self.assertEqual(calls[0].args[1], ("scan",))
+        self.assertEqual(calls[2].args[1][0], "patient")
+        self.assertEqual(calls[3].args[1], (
+            "med", time(8), "breakfast", "1 錠", date(2026, 11, 27),
+            date(2026, 12, 3), [1, 2, 3, 4, 5, 6, 7], True,
+        ))
+
+    def test_rejects_old_future_or_unreadable_dates(self):
+        for value, expected in [
+            ("2026-11-26", "outside_date_window"), ("2026-11-30", "outside_date_window"),
+            ("11/29", "missing_identity"), ("2026-02-29", "missing_identity"),
+        ]:
+            with self.subTest(value=value):
+                self.facts["prescribed_on"] = value
+                self.assertEqual(import_prescription(self.cursor, "scan", self.facts, self.today)["status"], expected)
+        self.cursor.execute.assert_not_called()
+
+    def test_rejects_wrong_name_for_bound_patient(self):
+        self.cursor.fetchone.return_value = ("patient", "王小美")
+        self.assertEqual(import_prescription(self.cursor, "scan", self.facts, self.today)["status"], "name_mismatch")
+        self.cursor.execute.assert_called_once()
+
+    def test_does_not_reinsert_existing_medication(self):
+        self.cursor.fetchone.side_effect = [("patient", "王小明"), ("existing",)]
+        summary = import_prescription(self.cursor, "scan", self.facts, self.today)
+        self.assertEqual((summary["added"], summary["duplicates"]), (0, 1))
+        self.assertEqual(self.cursor.execute.call_count, 2)
+
+    def test_as_needed_or_incomplete_timing_only_creates_medication(self):
+        for changes in ({"as_needed": True}, {"times": []}, {"course_days": None}):
+            with self.subTest(changes=changes):
+                cursor = Mock()
+                cursor.fetchone.side_effect = [("patient", "王小明"), None, ("med",)]
+                facts = dict(self.facts, medications=[dict(self.facts["medications"][0], **changes)])
+                summary = import_prescription(cursor, "scan", facts, self.today)
+                self.assertEqual((summary["added"], summary["scheduled"], summary["unscheduled"]), (1, 0, 1))
+                self.assertEqual(cursor.execute.call_count, 3)
+
+    def test_failed_import_rolls_back_and_retains_scan_result(self):
+        self.cursor.fetchone.return_value = (None,)
+        connection = Mock()
+        connection.cursor.return_value = self.cursor
+        save = load_function("save_medication_scan_analysis", {
+            "get_db_connection": lambda: connection, "json": json,
+            "taipei_now": lambda: datetime(2026, 11, 29),
+            "app": SimpleNamespace(logger=Mock()),
+            "import_prescription": Mock(side_effect=RuntimeError("write failed")),
+        })
+        result = {"display_text": "辨識結果", "prescription": self.facts}
+        save("scan", result=result)
+        self.cursor.execute.assert_any_call("ROLLBACK TO SAVEPOINT prescription_import")
+        self.assertEqual(result["prescription_import"], {"status": "failed"})
+        self.assertEqual(json.loads(self.cursor.execute.call_args.args[1][1]), result)
+        connection.commit.assert_called_once()

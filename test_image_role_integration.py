@@ -2,6 +2,7 @@
 import ast
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -54,7 +55,7 @@ class ImageRoleIntegration(unittest.TestCase):
                 blob = Mock()
                 blob.get_message_content.return_value = b'test image bytes'
                 client = Mock()
-                process = Mock(return_value={'display_text': '測試解析結果'})
+                start_scan = Mock()
                 reply = Mock()
                 namespace = dict(
                     master_roles=self.roles, os=os, TMP_DIR=tmp,
@@ -65,7 +66,8 @@ class ImageRoleIntegration(unittest.TestCase):
                     get_db_connection=lambda: connection,
                     _caregiver_user=lambda uid: {'id': 'owner'},
                     clear_operation_state=Mock(), reply_text=reply,
-                    process_medication_scan=process, safe_text=lambda text: text,
+                    start_medication_scan_reply=start_scan, time=time,
+                    app=SimpleNamespace(logger=Mock()), safe_text=lambda text: text,
                 )
                 for name in ('get_elder_patient_by_line_user_id', 'get_selected_caregiver_patient', 'handle_image_message'):
                     load_function(name, namespace)
@@ -77,8 +79,11 @@ class ImageRoleIntegration(unittest.TestCase):
                 self.assertEqual(values[0], 'test-patient')
                 self.assertEqual(values[1], 'owner')
                 connection.commit.assert_called_once()
-                process.assert_called_once_with('scan-id', os.path.join(tmp, 'message-' + role + '.jpg'))
-                self.assertIn('測試解析結果', reply.call_args.args[1])
+                start_scan.assert_called_once()
+                self.assertEqual(start_scan.call_args.args[:3], (
+                    event, 'scan-id', os.path.join(tmp, 'message-' + role + '.jpg'),
+                ))
+                self.assertIsInstance(start_scan.call_args.kwargs['received_at'], float)
                 self.roles._change(fixtures.OWNER)
 
 

@@ -19,6 +19,7 @@ from openai import OpenAI
 from medication_analyzer import analyze_medication_image
 from medication_rag import enrich_medication_result
 from medication_performance import MedicationPerformance
+from prescription_import import import_message, import_prescription
 from master_roles import MasterRoles
 
 from Richmenu.richmenu_manager import get_home_rich_menu_id
@@ -5879,11 +5880,35 @@ def gpt_response(user_text):
 
 
 def save_medication_scan_analysis(scan_id, result=None, error_message=None):
-    """Save a completed/failed scan without changing medication schedules."""
+    """Save the OCR result and atomically import eligible prescription rows."""
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
         if result is not None:
+            cursor.execute(
+                "SELECT parsed_result FROM ai_medication_scans WHERE id=%s FOR UPDATE",
+                (scan_id,),
+            )
+            scan = cursor.fetchone()
+            if not scan:
+                raise RuntimeError("Medication scan record is missing")
+            previous = scan[0] or {}
+            summary = previous.get("prescription_import") if isinstance(previous, dict) else None
+            if summary is None or summary["status"] == "failed":
+                cursor.execute("SAVEPOINT prescription_import")
+                try:
+                    summary = import_prescription(
+                        cursor, scan_id, result.get("prescription"), taipei_now().date(),
+                    )
+                except Exception as error:
+                    cursor.execute("ROLLBACK TO SAVEPOINT prescription_import")
+                    app.logger.error(
+                        "Prescription import failed: %s (%s)",
+                        type(error).__name__, getattr(error, "pgcode", None),
+                    )
+                    summary = {"status": "failed"}
+                cursor.execute("RELEASE SAVEPOINT prescription_import")
+            result["prescription_import"] = summary
             cursor.execute(
                 """
                 UPDATE ai_medication_scans
@@ -5903,7 +5928,7 @@ def save_medication_scan_analysis(scan_id, result=None, error_message=None):
                 """
                 UPDATE ai_medication_scans
                 SET processing_status='failed', original_text=%s
-                WHERE id=%s
+                WHERE id=%s AND processing_status <> 'completed'
                 """,
                 (safe_text(error_message or "辨識失敗", 1000), scan_id),
             )
@@ -5963,7 +5988,10 @@ def start_medication_scan_reply(event, scan_id, image_path, heading, *, received
         try:
             result = process_medication_scan(scan_id, image_path, metrics=metrics)
             error_stage = "reply"
-            text = heading + result["display_text"]
+            text = (
+                heading + import_message(result["prescription_import"])
+                + "\n\n" + result["display_text"]
+            )
             vision_ms = metrics.data["vision_ms"]
             if vision_ms is not None:
                 text += f"\n\nOpenAI 雲端辨識耗時：{vision_ms / 1000:.2f} 秒"
