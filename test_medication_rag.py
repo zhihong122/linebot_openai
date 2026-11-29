@@ -1,11 +1,14 @@
 import ast
 import importlib.util
+import logging
 import os
 import sys
 import types
 import unittest
 from medication_identity import resolve_medication
+from medication_performance import MedicationPerformance
 from pathlib import Path
+from prescription_import import import_message
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('medication_rag', Path(__file__).with_name('medication_rag.py'))
@@ -27,8 +30,15 @@ class ScanRAGTests(unittest.TestCase):
             return {'sources': rows if identity['status'] == 'matched' else [],
                     'identity_match': identity}
         self.service.search_medication_sources = lookup
-        response = types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content='{"supplements":[{"field":"可能副作用","text":"測試補充","citations":[1]},{"field":"每次量","text":"不可補充","citations":[1]},{"field":"警語","text":"不可覆蓋","citations":[1]}]}'))])
-        self.service.chat_client = lambda: types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=lambda **kw: response)))
+        content = '【可能副作用】\n測試補充 [1]\n\n【每次量】\n不可補充 [1]\n\n【警語】\n不可覆蓋 [1]'
+        response = types.SimpleNamespace(choices=[types.SimpleNamespace(
+            finish_reason='stop', message=types.SimpleNamespace(content=content),
+        )])
+        client = types.SimpleNamespace(chat=types.SimpleNamespace(
+            completions=types.SimpleNamespace(create=lambda **kw: response),
+        ))
+        client.with_options = lambda **kw: client
+        self.service.chat_client = lambda: client
         package = types.ModuleType('RAG.rag')
         package.config = types.SimpleNamespace(MAX_EVIDENCE_CHARS=10000, CHAT_MODEL='test')
         self.modules = patch.dict(sys.modules, {'RAG':types.ModuleType('RAG'), 'RAG.rag':package, 'RAG.rag.service':self.service})
@@ -41,7 +51,8 @@ class ScanRAGTests(unittest.TestCase):
     def test_success_preserves_ocr_and_puts_timing_last(self):
         result = self.run_scan()
         self.assertTrue(result['display_text'].startswith(self.text))
-        self.assertIn('測試補充 [1]', result['display_text'])
+        self.assertIn('測試補充', result['display_text'])
+        self.assertNotIn('[1]', result['display_text'])
         self.assertNotIn('不可補充', result['display_text'])
         self.assertNotIn('不可覆蓋', result['display_text'])
         self.assertTrue(result['display_text'].splitlines()[-1].startswith('RAG 處理耗時：'))
@@ -81,8 +92,14 @@ class ScanRAGTests(unittest.TestCase):
         class ImmediateThread:
             def __init__(self, target, **kw): self.target = target
             def start(self): self.target()
+        summary = {'status': 'missing_identity'}
         ns = dict(_rag_slots=types.SimpleNamespace(acquire=lambda **kw:True, release=lambda:None),
-                  process_medication_scan=lambda *a: {'display_text':text},
+                  MedicationPerformance=MedicationPerformance, import_message=import_message,
+                  app=types.SimpleNamespace(logger=logging.getLogger(__name__)),
+                  process_medication_scan=lambda *a, **kw: {
+                      'display_text': text, 'rag': {'status': 'completed'},
+                      'prescription_import': summary,
+                  },
                   get_messaging_api=lambda:(api, messaging),
                   PushMessageRequest=lambda **kw:kw, TextMessage=lambda **kw:kw,
                   reply_text=lambda *a:events.append('ack'), threading=types.SimpleNamespace(Thread=ImmediateThread))
@@ -92,7 +109,7 @@ class ScanRAGTests(unittest.TestCase):
         self.assertEqual(events[0], 'ack')
         pushes = [e for e in events if isinstance(e, dict)]
         joined = ''.join(m['text'] for p in pushes for m in p['messages'])
-        self.assertEqual(joined, '完成\n' + text)
+        self.assertEqual(joined, '完成\n' + import_message(summary) + '\n\n' + text)
         self.assertTrue(joined.endswith('RAG 處理耗時：1.23 秒'))
         self.assertTrue(all(len(m['text']) <= 4000 for p in pushes for m in p['messages']))
     def test_actual_process_enriches_before_save(self):
@@ -118,4 +135,3 @@ class ScanRAGTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
