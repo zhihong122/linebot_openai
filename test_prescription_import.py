@@ -44,15 +44,33 @@ class PrescriptionImportTests(unittest.TestCase):
             date(2026, 12, 3), [1, 2, 3, 4, 5, 6, 7],
         ))
 
-    def test_rejects_old_future_or_unreadable_dates(self):
+    def test_rejects_future_or_unreadable_prescription_dates(self):
         for value, expected in [
-            ("2026-11-26", "outside_date_window"), ("2026-11-30", "outside_date_window"),
+            ("2026-11-30", "future_prescription"),
             ("11/29", "missing_identity"), ("2026-02-29", "missing_identity"),
         ]:
             with self.subTest(value=value):
                 self.facts["prescribed_on"] = value
                 self.assertEqual(import_prescription(self.cursor, "scan", self.facts, self.today)["status"], expected)
         self.cursor.execute.assert_not_called()
+
+    def test_older_prescription_imports_only_medications_still_in_course(self):
+        item = self.facts["medications"][0]
+        self.facts.update(prescribed_on="2026-11-20", medications=[
+            dict(item, name="Last day", course_days=10),
+            dict(item, name="Expired", course_days=9),
+            dict(item, name="Unknown", course_days=None),
+            dict(item, name="Explicit", course_days=None, course_ends_on="2026-12-03"),
+            dict(item, name="Conflicting dates", course_days=10, course_ends_on="2026-12-03"),
+        ])
+        self.cursor.fetchone.side_effect = [("patient", "王小明"), None, ("med1",), None, ("med2",)]
+        summary = import_prescription(self.cursor, "scan", self.facts, self.today)
+        self.assertEqual((summary["added"], summary["expired"], summary["unknown_course"]), (2, 1, 2))
+        writes = [call.args[1] for call in self.cursor.execute.call_args_list
+                  if "INSERT INTO medications" in call.args[0]]
+        self.assertEqual([(row[1], row[6]) for row in writes], [
+            ("Last day", self.today), ("Explicit", date(2026, 12, 3)),
+        ])
 
     def test_rejects_wrong_name_for_bound_patient(self):
         self.cursor.fetchone.return_value = ("patient", "王小美")
@@ -66,7 +84,7 @@ class PrescriptionImportTests(unittest.TestCase):
         self.assertEqual(self.cursor.execute.call_count, 2)
 
     def test_as_needed_or_incomplete_timing_only_creates_medication(self):
-        for changes in ({"as_needed": True}, {"times": []}, {"course_days": None}):
+        for changes in ({"as_needed": True}, {"times": []}):
             with self.subTest(changes=changes):
                 cursor = Mock()
                 cursor.fetchone.side_effect = [("patient", "王小明"), None, ("med",)]

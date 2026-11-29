@@ -92,8 +92,8 @@ def import_prescription(cursor, scan_id, facts, today):
     issued = prescription_date(facts.get("prescribed_on"))
     if not name or not issued:
         return {"status": "missing_identity"}
-    if not 0 <= (today - issued).days < 3:
-        return {"status": "outside_date_window"}
+    if issued > today:
+        return {"status": "future_prescription"}
 
     # Lock the patient so separate uploaded images cannot import the same rows concurrently.
     cursor.execute(
@@ -110,7 +110,7 @@ def import_prescription(cursor, scan_id, facts, today):
     items = facts.get("medications")
     if not isinstance(items, list) or not items or len(items) > 50:
         return {"status": "missing_medications"}
-    added = scheduled = duplicates = skipped = unscheduled = 0
+    added = scheduled = duplicates = skipped = unscheduled = expired = unknown_course = 0
     for item in items:
         medication = printed_text(item.get("name"), 200) if isinstance(item, dict) else None
         if not medication:
@@ -120,9 +120,18 @@ def import_prescription(cursor, scan_id, facts, today):
         instructions = printed_text(item.get("instructions"), 1000)
         dose = printed_text(item.get("dose"), 100)
         course_days = item.get("course_days")
-        if type(course_days) is not int or not 1 <= course_days <= 366:
-            course_days = None
-        end = issued + timedelta(days=course_days - 1) if course_days else None
+        end_from_duration = None
+        if type(course_days) is int and 1 <= course_days <= (date.max - issued).days + 1:
+            end_from_duration = issued + timedelta(days=course_days - 1)
+        printed_end = prescription_date(item.get("course_ends_on"))
+        end = printed_end or end_from_duration
+        if not end or end < issued or (printed_end and end_from_duration and printed_end != end_from_duration):
+            unknown_course += 1
+            continue
+        if end < today:
+            expired += 1
+            continue
+        course_days = (end - issued).days + 1
         slots = daily_times(item, course_days, dose)
         total_quantity, quantity_unit = printed_quantity(item.get("total_quantity"))
         dose_quantity, dose_unit = printed_quantity(dose)
@@ -146,7 +155,7 @@ def import_prescription(cursor, scan_id, facts, today):
                    total_quantity, dose_per_time, quantity_unit
                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
             (patient_id, medication, strength, instructions, issued, issued, end,
-             course_days, len(slots) or None, end is None or end >= today,
+             course_days, len(slots) or None, True,
              total_quantity, dose_quantity, quantity_unit),
         )
         medication_id = cursor.fetchone()[0]
@@ -165,6 +174,7 @@ def import_prescription(cursor, scan_id, facts, today):
     return {
         "status": "processed", "added": added, "scheduled": scheduled,
         "duplicates": duplicates, "skipped": skipped, "unscheduled": unscheduled,
+        "expired": expired, "unknown_course": unknown_course,
     }
 
 
@@ -175,11 +185,14 @@ def import_message(summary):
             f"開藥資訊新增 {summary['added']} 項藥物，建立 {summary['scheduled']} 個服藥時段。"
             f"已有紀錄 {summary['duplicates']} 項，藥名未確認 {summary['skipped']} 項，"
             f"新增藥物中未建立排程 {summary['unscheduled']} 項。"
+            f"療程已結束 {summary.get('expired', 0)} 項，"
+            f"療程無法確認 {summary.get('unknown_course', 0)} 項。"
         )
     return {
         "missing_prescription": "未取得可匯入的處方資訊，已保留辨識紀錄。",
         "missing_identity": "無法確認藥單上的病患姓名或開藥日期，已保留辨識紀錄。",
-        "outside_date_window": "開藥日期需在今天及前兩天內，已保留辨識紀錄。",
+        "outside_date_window": "這筆掃描先前未匯入，已保留辨識紀錄。",
+        "future_prescription": "開藥日期還沒到，已保留辨識紀錄。",
         "name_mismatch": "藥單上的病患姓名與所屬長者資料不符，已保留辨識紀錄。",
         "missing_medications": "未取得可匯入的藥品，已保留辨識紀錄。",
         "failed": "暫時無法寫入開藥資訊，已保留辨識紀錄。請稍後重新上傳。",
