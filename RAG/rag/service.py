@@ -54,7 +54,16 @@ SURGERY_SECTIONS = ['禁忌', '警語／注意事項', '藥物交互作用']
 SPECIFIC_SURGERY = re.compile(r'冠狀動脈(?:繞道|繞行|搭橋)|\bCABG\b', re.I)
 SPECIFIC_SURGERY_SQL = r'冠狀動脈.{0,8}(繞道|繞行|搭橋)|\mCABG\M'
 SURGERY_CONTEXT = re.compile(r'手術|術後|術前|開刀')
-VAGUE_SURGERY = re.compile(r'^(?:我)?(?:最近|剛剛?|前幾天)?(?:有)?(?:動|做|開)(?:過|了)?(?:個)?(?:手術|刀)(?:了)?[。！! ]*$')
+VAGUE_SURGERY = re.compile(
+    r'^(?:我|家人)?(?:最近|剛剛?|前幾天|前陣子)?(?:有)?'
+    r'(?:動|做|開)(?:過|了)?(?:個)?(?:手術|刀)(?:了)?(?=$|[，,。！!？?；;\s])'
+)
+NAMED_SURGERY = re.compile(
+    r'冠狀動脈|心臟|心導管|人工關節|白內障|膽囊|盲腸|闌尾|剖腹|骨折|拔牙|切除術|置換術|'
+    r'搭橋|繞道|繞行|\bCABG\b', re.I,
+)
+POSTOP_MEDICATION = re.compile(r'(?:手術|開刀|術後|術前).{0,24}(?:這[款個種]?藥|用藥|服藥|吃藥|能吃|有影響)')
+
 NO_EVIDENCE = {
     '', '-', '－', '—', '來源文件未顯示', '未標示', '無資料', '未提供',
     '看不清楚', '目前尚無資訊', '無相關資料', '不詳', '不適用',
@@ -227,8 +236,15 @@ def _timed_answer(answer, sources, started):
 def answer_drug_question(question, top_k=None, *, drug_id=None):
     started = time.perf_counter()
     current = current_question(question)
-    if VAGUE_SURGERY.fullmatch(current):
-        return _timed_answer('你是想問術後的飲食，還是這款藥術後能不能用？也可以告訴我做的是哪種手術。', [], started)
+    previous_questions = re.findall(r'^前次問題：([^\n]*)', question, re.M)
+    has_named_surgery = NAMED_SURGERY.search(current) or any(
+        NAMED_SURGERY.search(item) for item in previous_questions
+    )
+    if not has_named_surgery and (VAGUE_SURGERY.search(current) or POSTOP_MEDICATION.search(current)):
+        return _timed_answer(
+            '這款藥術後使用需要看手術類型和時間。你做的是哪種手術，距離現在幾天？',
+            [], started,
+        )
     results = search_drugs(question, top_k=top_k, drug_id=drug_id)
     if not results:
         return _timed_answer('目前知識庫沒有找到足夠的藥品資料，請提供藥品完整名稱或許可證字號。', [], started)
@@ -274,7 +290,13 @@ def answer_drug_question(question, top_k=None, *, drug_id=None):
             reasoning_effort="low",
             max_tokens=2048,
         )
-        answer = (response.choices[0].message.content or '').strip() if response.choices else ''
+        choice = response.choices[0] if response.choices else None
+        answer = (choice.message.content or '').strip() if choice else ''
+        if not answer:
+            logging.getLogger(__name__).warning(
+                'Drug RAG model returned no answer (finish_reason=%s)',
+                getattr(choice, 'finish_reason', None),
+            )
     except Exception:
         logging.getLogger(__name__).warning('Drug RAG answer generation failed', exc_info=True)
         answer = ''
