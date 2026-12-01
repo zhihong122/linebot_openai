@@ -1,4 +1,5 @@
 """Drug RAG: exact drug identification + PostgreSQL text/vector retrieval + grounded response."""
+import logging
 import os
 import re
 import time
@@ -45,8 +46,15 @@ def chat_client():
         max_retries=1,
     )
 
+FOOD_SECTION = '食物／酒精注意'
+FOOD_QUESTION = re.compile(r'食物|飲食|飲品|飲料|酒精|喝酒|酒類|葡萄柚|飯前|飯後|不能吃什[麼麽]|不可以吃什[麼麽]|忌口')
+
+
 def wanted_sections(question):
-    matched=[sec for sec,words in SECTION_KEYWORDS.items() if any(w in question for w in words)]
+    current = question.split('使用者本次問題：', 1)[-1].split('\n前次問題：', 1)[0]
+    if FOOD_QUESTION.search(current):
+        return [FOOD_SECTION]
+    matched=[sec for sec,words in SECTION_KEYWORDS.items() if any(w in current for w in words)]
     return matched or []
 
 def _public_row(r):
@@ -117,8 +125,8 @@ def search_drugs(question, top_k=None, use_vectors=True, *, drug_id=None):
                  + CASE WHEN %s::vector IS NOT NULL AND c.embedding IS NOT NULL THEN 1-(c.embedding <=> %s::vector) ELSE 0 END) AS score
               FROM rag_chunks c JOIN rag_drugs d ON d.id=c.drug_id
               WHERE d.id=ANY(%s) AND d.is_active
-              ORDER BY score DESC,c.chunk_order ASC LIMIT %s
-            ''',(sections,question,question,vector,vector,ids,top_k))
+              ORDER BY (c.section=ANY(%s)) DESC,score DESC,c.chunk_order ASC LIMIT %s
+            ''',(sections,question,question,vector,vector,ids,sections,top_k))
         else:
             # Do not answer from another drug when the requested drug is unidentified.
             return []
@@ -184,12 +192,37 @@ def answer_drug_question(question, top_k=None, *, drug_id=None):
     evidence=evidence[:config.MAX_EVIDENCE_CHARS]
     client=chat_client()
     system='''你是藥品仿單查詢輔助系統。只能用提供的仿單段落作答，不可補造劑量、禁忌、交互作用或來源。每一個醫藥事實請標註引用編號如 [1]。不要把「-」或無記載解釋成「安全、沒有交互作用」。如果問題涉及兩藥併用，而證據不足以確認兩者交互作用，請直接說明無法確認，建議藥師或醫師核對完整處方。遇到疑似嚴重不良反應提醒立即就醫。回答使用繁體中文，以不超過200中文字的短段落或條列作答，不使用表格。使用者未明確詢問用法用量時，不主動提供任何劑量數字、每日上限或停藥步驟。若同一藥品因不同適應症有不同用量，不得將其中一項上限說成全體通用上限。不給個人化處方或停藥指示。'''
-    response=client.chat.completions.create(
-        model=config.CHAT_MODEL,
-        messages=[{'role':'system','content':system},
-                  {'role':'user','content':f'問題：{question}\n\n證據：\n{evidence}'}],
-        temperature=0.2,
-        reasoning_effort="low",
-        max_tokens=2048,
-    )
-    return _timed_answer(response.choices[0].message.content or '', results, started)
+    try:
+        response = client.with_options(timeout=min(config.CHAT_TIMEOUT, 30), max_retries=0).chat.completions.create(
+            model=config.CHAT_MODEL,
+            messages=[{'role':'system','content':system},
+                      {'role':'user','content':f'問題：{question}\n\n證據：\n{evidence}'}],
+            temperature=0.2,
+            reasoning_effort="low",
+            max_tokens=2048,
+        )
+        answer = (response.choices[0].message.content or '').strip() if response.choices else ''
+    except Exception:
+        logging.getLogger(__name__).warning('Drug RAG answer generation failed', exc_info=True)
+        answer = ''
+    if answer:
+        return _timed_answer(answer, results, started)
+
+    if wanted_sections(question) == [FOOD_SECTION]:
+        for row in results:
+            if row['section'] != FOOD_SECTION:
+                continue
+            content = row['content'].strip()
+            content = re.sub(r'^藥品：[^\n]*\n章節：[^\n]*\n', '', content).strip()
+            if content.rstrip('。.!！ ') not in {
+                '', '-', '—', '來源文件未顯示', '未標示', '無資料', '未提供',
+                '看不清楚', '目前尚無資訊', '無相關資料', '不詳', '不適用',
+            }:
+                return _timed_answer(f'仿單「食物／酒精注意」原文 [1]：\n{content}', [row], started)
+        return _timed_answer(
+            '已找到這款藥的仿單，但這次無法從資料確認有哪些食物需要避免。請先向藥師核對。',
+            [], started,
+        )
+
+    return _timed_answer('已找到這款藥的仿單，但這次未能產生回答，請稍後再試。', [], started)
+
