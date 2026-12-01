@@ -91,7 +91,13 @@ def import_prescription(cursor, scan_id, facts, today):
     name = normalized_name(facts.get("patient_name"))
     issued = prescription_date(facts.get("prescribed_on"))
     if not name or not issued:
-        return {"status": "missing_identity"}
+        return {
+            "status": "missing_identity",
+            "missing_fields": [
+                label for value, label in ((name, "病患姓名"), (issued, "調劑／開藥日期"))
+                if not value
+            ],
+        }
     if issued > today:
         return {"status": "future_prescription"}
 
@@ -188,6 +194,9 @@ def import_message(summary):
             f"療程已結束 {summary.get('expired', 0)} 項，"
             f"療程無法確認 {summary.get('unknown_course', 0)} 項。"
         )
+    if status == "missing_identity" and summary.get("missing_fields"):
+        missing = "、".join(summary["missing_fields"])
+        return f"無法確認藥單上的{missing}，已保留辨識紀錄。"
     return {
         "missing_prescription": "未取得可匯入的處方資訊，已保留辨識紀錄。",
         "missing_identity": "無法確認藥單上的病患姓名或開藥日期，已保留辨識紀錄。",
