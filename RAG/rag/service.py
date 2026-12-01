@@ -59,8 +59,8 @@ VAGUE_SURGERY = re.compile(
     r'(?:動|做|開)(?:過|了)?(?:個)?(?:手術|刀)(?:了)?(?=$|[，,。！!？?；;\s])'
 )
 NAMED_SURGERY = re.compile(
-    r'冠狀動脈|心臟|心導管|人工關節|白內障|膽囊|盲腸|闌尾|剖腹|骨折|拔牙|切除術|置換術|'
-    r'搭橋|繞道|繞行|\bCABG\b', re.I,
+    r'冠狀動脈.{0,6}(?:搭橋|繞道|繞行|支架)|心導管|心瓣膜(?:置換|修補)|心律(?:燒灼|消融)|'
+    r'人工關節|白內障|膽囊切除|(?:盲腸|闌尾)切除|剖腹產|拔牙|胃切除|骨折固定|\bCABG\b', re.I,
 )
 POSTOP_MEDICATION = re.compile(r'(?:手術|開刀|術後|術前).{0,24}(?:這[款個種]?藥|用藥|服藥|吃藥|能吃|有影響)')
 
@@ -240,7 +240,10 @@ def answer_drug_question(question, top_k=None, *, drug_id=None):
     has_named_surgery = NAMED_SURGERY.search(current) or any(
         NAMED_SURGERY.search(item) for item in previous_questions
     )
-    if not has_named_surgery and (VAGUE_SURGERY.search(current) or POSTOP_MEDICATION.search(current)):
+    recent_surgery = SURGERY_CONTEXT.search(current) and re.search(
+        r'最近|剛|前幾天|前陣子|動了|做了|開過|手術後|術後|術前|開刀後', current
+    )
+    if not has_named_surgery and (recent_surgery or VAGUE_SURGERY.search(current) or POSTOP_MEDICATION.search(current)):
         return _timed_answer(
             '這款藥術後使用需要看手術類型和時間。你做的是哪種手術，距離現在幾天？',
             [], started,
