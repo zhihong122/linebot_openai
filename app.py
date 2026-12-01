@@ -1854,8 +1854,23 @@ def camera_quick_reply_message():
     )
 
 
+def medication_is_current(medication, today):
+    start = medication.get("start_date") or medication.get("dispense_date")
+    end = medication.get("end_date")
+    return (
+        medication["is_active"]
+        and (start is None or start <= today)
+        and (end is None or today <= end)
+    )
+
+
 def list_elder_active_medications(patient_id):
-    return list_patient_medications(patient_id, active_only=True)
+    today = taipei_now().date()
+    return [
+        medication
+        for medication in list_patient_medications(patient_id, active_only=True)
+        if medication_is_current(medication, today)
+    ]
 
 
 def elder_rag_control_items():
@@ -1928,10 +1943,17 @@ def elder_medicine_list_text(patient):
     if not medications:
         return f"{patient['patient_name']}目前沒有開藥紀錄。"
 
+    today = taipei_now().date()
     lines = [f"{patient['patient_name']}的全部開藥紀錄："]
     for index, medication in enumerate(medications, 1):
-        inv = _medication_inventory_values(medication)
-        status = "使用中" if medication.get("is_active") else "已停用／療程結束"
+        inv = _medication_inventory_values(medication, today)
+        start = medication.get("start_date") or medication.get("dispense_date")
+        if medication_is_current(medication, today):
+            status = "使用中"
+        elif medication["is_active"] and start and start > today:
+            status = "尚未開始"
+        else:
+            status = "已停用／療程結束"
         lines.extend([
             "",
             f"{index}. {medication['medication_name']}",
@@ -2264,6 +2286,8 @@ def handle_elder_extended_postback(event, action, params):
             raise RuntimeError("找不到這筆藥物資料")
 
         if mode in {"rag", "info"}:
+            if not medication_is_current(medication, taipei_now().date()):
+                return reply_elder_rag_medication_picker(event, patient)
             payload = {
                 "patient_id": str(patient["patient_id"]),
                 "medication_id": str(medication["id"]),
