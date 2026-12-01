@@ -5751,12 +5751,46 @@ def start_rag_reply(event, user_text):
             _rag_slots.release()
 
     try:
-        reply_text(event.reply_token, "正在查詢藥品仿單，完成後會回覆結果，請稍候。")
+        show_rag_loading(source)
         threading.Thread(target=run, daemon=True, name="drug-rag-query").start()
     except Exception:
         _rag_slots.release()
         raise
     return True
+
+
+def show_rag_loading(source):
+    """Show LINE's private-chat loading animation without sending a message."""
+    chat_id = getattr(source, "user_id", None)
+    if not chat_id or getattr(source, "group_id", None) or getattr(source, "room_id", None):
+        return
+    try:
+        response = requests.post(
+            "https://api.line.me/v2/bot/chat/loading/start",
+            headers={"Authorization": f"Bearer {CHANNEL_ACCESS_TOKEN}"},
+            json={"chatId": chat_id, "loadingSeconds": 60},
+            timeout=2,
+        )
+        response.raise_for_status()
+    except requests.RequestException:
+        app.logger.warning("Unable to display LINE loading animation", exc_info=True)
+
+
+def _rag_cited_references(answer, sources):
+    indices = dict.fromkeys(
+        int(ascii_number or localized_number)
+        for ascii_number, localized_number in re.findall(r"\[([0-9]{1,3})\]|【([0-9]{1,3})】", answer)
+    )
+    references = []
+    for index in indices:
+        if 1 <= index <= len(sources):
+            source = sources[index - 1]
+            references.append(
+                f"[{index}] {source.get('name_zh') or source.get('name_en') or '藥品'}"
+                f"｜{source.get('section') or '仿單'}"
+                f"｜{source.get('license_number') or '無許可證資訊'}"
+            )
+    return references
 
 
 def start_elder_rag_reply(event, user_text, user_id, payload):
@@ -5909,10 +5943,7 @@ def start_elder_rag_reply(event, user_text, user_id, payload):
             _rag_slots.release()
 
     try:
-        reply_text(
-            event.reply_token,
-            f"正在查詢「{medication_name}」的政府藥品仿單，完成後會回覆，請稍候。",
-        )
+        show_rag_loading(source)
         threading.Thread(
             target=run,
             daemon=True,
@@ -5942,15 +5973,10 @@ def gpt_response(user_text, *, rag_drug_id=None):
             result = answer_drug_question(question, drug_id=rag_drug_id)
             answer = (result.get("answer") or "目前沒有取得回應，請稍後再試。").strip()
             sources = result.get("sources") or []
-            references = []
-            for index, source in enumerate(sources, 1):
-                references.append(
-                    f"[{index}] {source.get('name_zh') or source.get('name_en') or '藥品'}"
-                    f"｜{source.get('section') or '仿單'}"
-                    f"｜{source.get('license_number') or '無許可證資訊'}"
-                )
+            references = _rag_cited_references(answer, sources)
             if references:
                 answer += "\n\n資料來源：\n" + "\n".join(references)
+            if sources:
                 answer += ("\n\n⚠️ 本回答由 AI 根據藥品資料庫產生，可能有誤，"
                            "不能取代專業醫療建議。請勿自行停藥或調整劑量。")
             return answer
