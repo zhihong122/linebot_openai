@@ -1886,6 +1886,20 @@ def elder_rag_control_items():
     ]
 
 
+def _elder_rag_names(medications):
+    try:
+        from RAG.rag.consultation_names import resolve_medication_names
+        return resolve_medication_names(medications)
+    except Exception:
+        app.logger.exception("Unable to resolve official medication names")
+        return {}
+
+
+def _elder_medication_display(medication, identities):
+    identity = identities.get(str(medication["id"]))
+    return identity["name_zh"] if identity else medication["medication_name"]
+
+
 def reply_elder_rag_medication_picker(event, patient, page=1):
     """列出長者目前仍在服用的藥物，作為 RAG 問答主題。"""
     medications = list_elder_active_medications(patient["patient_id"])
@@ -1901,10 +1915,11 @@ def reply_elder_rag_medication_picker(event, patient, page=1):
         page = 1
     start = (page - 1) * page_size
     page_medications = medications[start:start + page_size]
+    identities = _elder_rag_names(page_medications)
 
     items = [
         postback_item(
-            medication["medication_name"][:20],
+            _elder_medication_display(medication, identities)[:20],
             (
                 "action=elder_medicine_select&mode=rag"
                 f"&medication_id={medication['id']}"
@@ -1944,6 +1959,7 @@ def elder_medicine_list_text(patient):
         return f"{patient['patient_name']}目前沒有開藥紀錄。"
 
     today = taipei_now().date()
+    identities = _elder_rag_names(medications)
     lines = [f"{patient['patient_name']}的全部開藥紀錄："]
     for index, medication in enumerate(medications, 1):
         inv = _medication_inventory_values(medication, today)
@@ -1956,7 +1972,7 @@ def elder_medicine_list_text(patient):
             status = "已停用／療程結束"
         lines.extend([
             "",
-            f"{index}. {medication['medication_name']}",
+            f"{index}. {_elder_medication_display(medication, identities)}",
             f"狀態：{status}",
             f"含量：{medication.get('dosage') or '未標示'}",
             f"用法：{medication.get('instructions') or '未標示'}",
@@ -2288,10 +2304,15 @@ def handle_elder_extended_postback(event, action, params):
         if mode in {"rag", "info"}:
             if not medication_is_current(medication, taipei_now().date()):
                 return reply_elder_rag_medication_picker(event, patient)
+            identities = _elder_rag_names([medication])
+            identity = identities.get(str(medication["id"]), {})
+            display_name = _elder_medication_display(medication, identities)
             payload = {
                 "patient_id": str(patient["patient_id"]),
                 "medication_id": str(medication["id"]),
-                "medication_name": medication["medication_name"],
+                "medication_name": display_name,
+                "source_medication_name": medication["medication_name"],
+                "rag_drug_id": identity.get("drug_id"),
                 "generic_name": medication.get("generic_name"),
                 "dosage": medication.get("dosage"),
                 "history": [],
@@ -2302,8 +2323,8 @@ def handle_elder_extended_postback(event, action, params):
                 "waiting_elder_rag_question",
                 payload,
             )
-            drug_label = medication["medication_name"]
-            if medication.get("dosage"):
+            drug_label = display_name
+            if not identity and medication.get("dosage"):
                 drug_label += f" {medication['dosage']}"
             reply_message(
                 event.reply_token,
@@ -5802,7 +5823,18 @@ def start_elder_rag_reply(event, user_text, user_id, payload):
     def run():
         api_client = None
         try:
-            answer = gpt_response("藥物查詢 " + rag_question)
+            rag_drug_id = payload.get("rag_drug_id")
+            if rag_drug_id is None:
+                known = _elder_rag_names([{
+                    "id": payload.get("medication_id"),
+                    "medication_name": payload.get("source_medication_name") or medication_name,
+                    "dosage": payload.get("dosage"),
+                }])
+                rag_drug_id = known.get(str(payload.get("medication_id")), {}).get("drug_id")
+            if rag_drug_id is None:
+                answer = "目前無法唯一確認這筆用藥對應的仿單，請核對中文品名與藥品規格。"
+            else:
+                answer = gpt_response("藥物查詢 " + rag_question, rag_drug_id=rag_drug_id)
             current_state = get_operation_state(user_id)
             current_payload = current_state.get("payload", {}) if current_state else {}
             still_same_chat = (
@@ -5898,7 +5930,7 @@ def start_elder_rag_reply(event, user_text, user_id, payload):
     return True
 
 
-def gpt_response(user_text):
+def gpt_response(user_text, *, rag_drug_id=None):
     if user_text.strip().startswith("藥物查詢"):
         if os.getenv("RAG_ENABLED", "false").lower() != "true":
             return "藥物查詢功能尚未啟用，請稍後再試。"
@@ -5907,7 +5939,7 @@ def gpt_response(user_text):
             return "請輸入「藥物查詢 藥品完整名稱＋問題」。"
         try:
             from RAG.rag.service import answer_drug_question
-            result = answer_drug_question(question)
+            result = answer_drug_question(question, drug_id=rag_drug_id)
             answer = (result.get("answer") or "目前沒有取得回應，請稍後再試。").strip()
             sources = result.get("sources") or []
             references = []

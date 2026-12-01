@@ -74,7 +74,7 @@ def drug_name_hints(question):
     return brand, strength
 
 
-def search_drugs(question, top_k=None, use_vectors=True):
+def search_drugs(question, top_k=None, use_vectors=True, *, drug_id=None):
     """Full-text + trigram drug matching, optional pgvector. Never requires API key."""
     question=(question or '').strip()
     if not question: return []
@@ -90,20 +90,23 @@ def search_drugs(question, top_k=None, use_vectors=True):
         except Exception:
             vector=None
     with connection() as conn, conn.cursor() as cur:
-        # Candidate drugs by name/license/ingredient; conservatively use char bigrams for Chinese.
-        cur.execute('''
-            SELECT d.id FROM rag_drugs d WHERE d.is_active AND (
-              position(lower(coalesce(d.name_zh,'')) in lower(%s))>0 AND length(coalesce(d.name_zh,''))>=2
-              OR position(lower(coalesce(d.name_en,'')) in lower(%s))>0 AND length(coalesce(d.name_en,''))>=3
-              OR position(lower(coalesce(d.license_number,'')) in lower(%s))>0 AND length(coalesce(d.license_number,''))>=5
-              OR similarity(coalesce(d.name_zh,''),%s)>0.48
-              OR similarity(coalesce(d.name_en,''),%s)>0.55
-              OR lower(coalesce(d.name_en,'')) ~ %s
-            ) AND (%s::text IS NULL OR lower(regexp_replace(
-              coalesce(d.name_en,'') || ' ' || coalesce(d.name_zh,''),
-              '[[:space:]]', '', 'g')) ~ %s)
-            LIMIT 24''',(question,question,question,question,question,brand,strength,strength))
-        ids=[r[0] for r in cur.fetchall()]
+        if drug_id is not None:
+            ids = [drug_id]
+        else:
+            # Candidate drugs by name/license/ingredient; conservatively use char bigrams for Chinese.
+            cur.execute('''
+                SELECT d.id FROM rag_drugs d WHERE d.is_active AND (
+                  position(lower(coalesce(d.name_zh,'')) in lower(%s))>0 AND length(coalesce(d.name_zh,''))>=2
+                  OR position(lower(coalesce(d.name_en,'')) in lower(%s))>0 AND length(coalesce(d.name_en,''))>=3
+                  OR position(lower(coalesce(d.license_number,'')) in lower(%s))>0 AND length(coalesce(d.license_number,''))>=5
+                  OR similarity(coalesce(d.name_zh,''),%s)>0.48
+                  OR similarity(coalesce(d.name_en,''),%s)>0.55
+                  OR lower(coalesce(d.name_en,'')) ~ %s
+                ) AND (%s::text IS NULL OR lower(regexp_replace(
+                  coalesce(d.name_en,'') || ' ' || coalesce(d.name_zh,''),
+                  '[[:space:]]', '', 'g')) ~ %s)
+                LIMIT 24''',(question,question,question,question,question,brand,strength,strength))
+            ids=[r[0] for r in cur.fetchall()]
         if ids:
             # Once a drug is identified, restrict to it rather than leaking evidence from other drugs.
             cur.execute('''
@@ -172,9 +175,9 @@ def _timed_answer(answer, sources, started):
     return {'answer': answer, 'sources': sources, 'elapsed_seconds': elapsed}
 
 
-def answer_drug_question(question, top_k=None):
+def answer_drug_question(question, top_k=None, *, drug_id=None):
     started = time.perf_counter()
-    results=search_drugs(question,top_k=top_k)
+    results=search_drugs(question, top_k=top_k, drug_id=drug_id)
     if not results:
         return _timed_answer('目前知識庫沒有找到足夠的藥品資料，請提供藥品完整名稱或許可證字號。', [], started)
     evidence='\n\n'.join(f"[{i}] {r['name_zh'] or r['name_en']}｜{r['section']}｜許可證：{r['license_number'] or '未提供'}｜資料來源：{r['source'] or '未提供'}\n{r['content']}" for i,r in enumerate(results,1))
