@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -68,6 +69,31 @@ ANALYSIS_PROMPT = """你是一個專門辨識臺灣醫療院所藥袋、處方�
 【QR Code（掃描後連結）】
 內容
 """
+
+
+PRESCRIPTION_SEPARATOR = "\n<<<PRESCRIPTION_JSON>>>"
+PRESCRIPTION_INSTRUCTIONS = """
+13 個欄位全部輸出後，另起一行輸出 <<<PRESCRIPTION_JSON>>>，下一行輸出單一 JSON 物件，不加 Markdown：
+{"patient_name":null,"prescribed_on":null,"medications":[{"name":null,"strength":null,"instructions":null,"dose":null,"total_quantity":null,"course_days":null,"course_ends_on":null,"daily":null,"as_needed":null,"times_per_day":null,"times":[]}]}
+此 JSON 供開藥資訊匯入，與上方 13 個顯示欄位分開。只抄圖片明確可見的內容，無法確認填 null。
+patient_name 必須是病患完整姓名；prescribed_on 必須是圖片標為開藥、處方或調劑的完整日期，照抄年、月、日。多個日期不一致或無法確定歸屬時填 null。不要用出生、回診、有效期限或拍照日期。
+列出每種可區分的藥物，name 放藥名，strength 放原文單位含量，instructions 放該藥完整用法，dose 放原文單次用量及單位。course_days 必須是明示療程天數的整數。
+course_ends_on 只填該藥明示的療程結束日，照抄完整年月日。請勿用藥品有效期限或回診日期，也不要自行推算。共用天數或結束日只有在明確適用於該藥時才可填入。
+total_quantity 只填該藥明示的調劑總量與單位，例如「7 錠」。不得用療程或單次量推算，也不得填每錠含量。
+daily 僅在確認每日固定服用時填 true；as_needed 僅在明確為固定用藥時填 false。times_per_day 必須是明示的每日次數整數。
+times 只抄明示時點，24 小時制 HH:MM，或明示的早／早餐、午／午餐、晚／晚餐、睡前對應為 breakfast、lunch、dinner、bedtime。不可用頻率、餐前後、每幾小時推算時點；無法確認則留空。
+"""
+
+
+def split_prescription_output(output):
+    display, separator, raw = output.partition(PRESCRIPTION_SEPARATOR)
+    if not separator:
+        return display, None
+    try:
+        facts = json.loads(raw)
+    except ValueError:
+        facts = None
+    return display.rstrip(), facts if isinstance(facts, dict) else None
 
 
 @dataclass
@@ -242,7 +268,7 @@ def analyze_medication_image(client, image_path: str, model: str = "gpt-4.1", *,
     image_url = _image_data_url(image_path)
     request = dict(
         model=model,
-        instructions=ANALYSIS_PROMPT,
+        instructions=ANALYSIS_PROMPT + PRESCRIPTION_INSTRUCTIONS,
         input=[
             {
                 "role": "user",
@@ -260,7 +286,7 @@ def analyze_medication_image(client, image_path: str, model: str = "gpt-4.1", *,
             }
         ],
         temperature=0.1,
-        max_output_tokens=3000,
+        max_output_tokens=5000,
         top_p=1,
         store=False,
     )
@@ -269,7 +295,8 @@ def analyze_medication_image(client, image_path: str, model: str = "gpt-4.1", *,
     else:
         with metrics.phase("vision"):
             response = client.responses.create(**request)
-    display_text = (getattr(response, "output_text", "") or "").strip()
+    output = (getattr(response, "output_text", "") or "").strip()
+    display_text, prescription = split_prescription_output(output)
     if not display_text:
         if metrics is not None:
             metrics.data["vision_ms"] = None
@@ -277,6 +304,7 @@ def analyze_medication_image(client, image_path: str, model: str = "gpt-4.1", *,
         raise RuntimeError("OpenAI 沒有返回藥袋辨識內容")
     return {
         "display_text": display_text,
+        "prescription": prescription,
         "model": model,
         "qr": asdict(qr),
     }

@@ -19,6 +19,7 @@ from openai import OpenAI
 from medication_analyzer import analyze_medication_image
 from medication_rag import enrich_medication_result
 from medication_performance import MedicationPerformance
+from prescription_import import import_message, import_prescription
 from master_roles import MasterRoles
 
 from Richmenu.richmenu_manager import get_home_rich_menu_id
@@ -1853,8 +1854,23 @@ def camera_quick_reply_message():
     )
 
 
+def medication_is_current(medication, today):
+    start = medication.get("start_date") or medication.get("dispense_date")
+    end = medication.get("end_date")
+    return (
+        medication["is_active"]
+        and (start is None or start <= today)
+        and (end is None or today <= end)
+    )
+
+
 def list_elder_active_medications(patient_id):
-    return list_patient_medications(patient_id, active_only=True)
+    today = taipei_now().date()
+    return [
+        medication
+        for medication in list_patient_medications(patient_id, active_only=True)
+        if medication_is_current(medication, today)
+    ]
 
 
 def elder_rag_control_items():
@@ -1927,10 +1943,17 @@ def elder_medicine_list_text(patient):
     if not medications:
         return f"{patient['patient_name']}目前沒有開藥紀錄。"
 
+    today = taipei_now().date()
     lines = [f"{patient['patient_name']}的全部開藥紀錄："]
     for index, medication in enumerate(medications, 1):
-        inv = _medication_inventory_values(medication)
-        status = "使用中" if medication.get("is_active") else "已停用／療程結束"
+        inv = _medication_inventory_values(medication, today)
+        start = medication.get("start_date") or medication.get("dispense_date")
+        if medication_is_current(medication, today):
+            status = "使用中"
+        elif medication["is_active"] and start and start > today:
+            status = "尚未開始"
+        else:
+            status = "已停用／療程結束"
         lines.extend([
             "",
             f"{index}. {medication['medication_name']}",
@@ -1938,8 +1961,8 @@ def elder_medicine_list_text(patient):
             f"含量：{medication.get('dosage') or '未標示'}",
             f"用法：{medication.get('instructions') or '未標示'}",
             f"開藥日期：{inv['dispense_date'] or '未標示'}",
-            f"原始總量：{_format_quantity(inv['total_quantity'])} {medication['quantity_unit']}",
-            f"剩餘：{_format_quantity(inv['remaining'])} {medication['quantity_unit']}",
+            f"原始總量：{_inventory_quantity(inv['total_quantity'] if inv['total_known'] else None, medication['quantity_unit'])}",
+            *_inventory_balance_lines(medication, inv),
         ])
     return "\n".join(lines)
 
@@ -2263,6 +2286,8 @@ def handle_elder_extended_postback(event, action, params):
             raise RuntimeError("找不到這筆藥物資料")
 
         if mode in {"rag", "info"}:
+            if not medication_is_current(medication, taipei_now().date()):
+                return reply_elder_rag_medication_picker(event, patient)
             payload = {
                 "patient_id": str(patient["patient_id"]),
                 "medication_id": str(medication["id"]),
@@ -3787,6 +3812,12 @@ def _medication_inventory_values(row, today=None):
     dispense_date = row.get("dispense_date") or row.get("start_date")
     course_days = row.get("course_days")
     total_quantity = _to_decimal(row.get("total_quantity"))
+    total_known = row.get("total_quantity") is not None
+    planned_dose = _to_decimal(row.get("dose_per_time"))
+    elapsed_slots = row.get("elapsed_schedule_slots")
+    planned_remaining = None
+    if total_known and planned_dose > 0 and elapsed_slots is not None:
+        planned_remaining = max(total_quantity - elapsed_slots * planned_dose, Decimal("0"))
     dose_per_time = _to_decimal(row.get("dose_per_time"), Decimal("1"))
     times_per_day = _to_decimal(row.get("times_per_day"), Decimal("1"))
     daily_quantity = max(dose_per_time * times_per_day, Decimal("0"))
@@ -3836,6 +3867,9 @@ def _medication_inventory_values(row, today=None):
         "dispense_date": dispense_date,
         "course_days": course_days,
         "total_quantity": total_quantity,
+        "total_known": total_known,
+        "planned_remaining": planned_remaining,
+        "recorded_remaining": remaining if total_known or (adjusted_quantity is not None and adjusted_at) else None,
         "daily_quantity": daily_quantity,
         "elapsed_days": elapsed_days,
         "consumed_quantity": consumed_quantity,
@@ -3845,6 +3879,19 @@ def _medication_inventory_values(row, today=None):
         "warning_date": warning_date,
         "days_remaining": days_remaining,
     }
+
+
+def _inventory_quantity(quantity, unit):
+    return "未標示" if quantity is None else f"{_format_quantity(quantity)} {unit}"
+
+
+def _inventory_balance_lines(medication, inventory):
+    unit = medication["quantity_unit"]
+    planned = inventory["planned_remaining"]
+    return [
+        f"依排程預計剩餘：{_inventory_quantity(planned, unit) if planned is not None else '資料不足'}",
+        f"依服藥回報／盤點計算：{_inventory_quantity(inventory['recorded_remaining'], unit)}",
+    ]
 
 
 def list_patient_medications(patient_id, active_only=True):
@@ -3871,7 +3918,8 @@ def list_patient_medications(patient_id, active_only=True):
                 a.actual_quantity,
                 a.created_at,
                 used.total_consumed,
-                used.consumed_since_adjustment
+                used.consumed_since_adjustment,
+                planned.elapsed_schedule_slots
             FROM medications m
             LEFT JOIN LATERAL (
                 SELECT actual_quantity, created_at
@@ -3918,12 +3966,30 @@ def list_patient_medications(patient_id, active_only=True):
                 LEFT JOIN medication_schedules ms ON ms.id = ml.schedule_id
                 WHERE ml.medication_id = m.id
             ) used ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT SUM((
+                    SELECT COUNT(*)
+                    FROM generate_series(
+                        GREATEST(ms.starts_on, m.start_date, m.dispense_date)::timestamp,
+                        LEAST(ms.ends_on, m.end_date, local_clock.now::date)::timestamp,
+                        interval '1 day'
+                    ) AS day(slot_date)
+                    WHERE EXTRACT(ISODOW FROM day.slot_date)::integer = ANY(ms.weekdays)
+                      AND day.slot_date::date + ms.schedule_time <= local_clock.now
+                )) AS elapsed_schedule_slots
+                FROM medication_schedules ms
+                CROSS JOIN (SELECT %s::timestamp AS now) local_clock
+                WHERE ms.medication_id = m.id AND ms.is_active = TRUE
+                  AND ms.schedule_time IS NOT NULL
+                  AND COALESCE(ms.starts_on, m.start_date, m.dispense_date) IS NOT NULL
+                  AND m.total_quantity IS NOT NULL AND m.dose_per_time > 0
+            ) planned ON TRUE
             WHERE m.patient_id = %s
               AND (%s = FALSE OR m.is_active = TRUE)
             ORDER BY COALESCE(m.dispense_date, m.start_date) DESC NULLS LAST,
                      m.created_at DESC
             """,
-            (patient_id, active_only),
+            (taipei_now().replace(tzinfo=None), patient_id, active_only),
         )
         rows = cursor.fetchall()
         result = []
@@ -3947,6 +4013,7 @@ def list_patient_medications(patient_id, active_only=True):
                 "adjusted_at": row[15],
                 "consumed_quantity": row[16],
                 "consumed_since_adjustment": row[17],
+                "elapsed_schedule_slots": row[18],
             })
         return result
     finally:
@@ -4113,8 +4180,8 @@ def remaining_summary_text(patient, medications, low_only=False):
         low = False
         if inventory["warning_date"] and inventory["expected_end_date"]:
             low = inventory["warning_date"] <= today <= inventory["expected_end_date"]
-        if inventory["daily_quantity"] > 0:
-            low = low or inventory["remaining"] <= inventory["daily_quantity"] * Decimal("3")
+        if inventory["daily_quantity"] > 0 and inventory["recorded_remaining"] is not None:
+            low = low or inventory["recorded_remaining"] <= inventory["daily_quantity"] * Decimal("3")
 
         if low_only and not low:
             continue
@@ -4123,15 +4190,15 @@ def remaining_summary_text(patient, medications, low_only=False):
         lines.extend([
             "",
             f"{matched}. {medication['medication_name']}",
-            f"原始開藥：{_format_quantity(inventory['total_quantity'])} {medication['quantity_unit']}",
+            f"原始開藥：{_inventory_quantity(inventory['total_quantity'] if inventory['total_known'] else None, medication['quantity_unit'])}",
             f"已登記服用：{_format_quantity(inventory['consumed_quantity'])} {medication['quantity_unit']}",
-            f"目前剩餘：{_format_quantity(inventory['remaining'])} {medication['quantity_unit']}",
+            *_inventory_balance_lines(medication, inventory),
             f"每日使用：{_format_quantity(inventory['daily_quantity'])} {medication['quantity_unit']}",
             f"預計用完：{inventory['expected_end_date'] or '無法計算'}",
             f"計算基準：{inventory['basis']}",
         ])
-        if inventory["days_remaining"] is not None:
-            lines.append(f"預估還可使用：{inventory['days_remaining']} 天")
+        if inventory["days_remaining"] is not None and inventory["recorded_remaining"] is not None:
+            lines.append(f"依回報或盤點餘量估算可用：{inventory['days_remaining']} 天")
 
     if matched == 0:
         return (
@@ -5879,11 +5946,35 @@ def gpt_response(user_text):
 
 
 def save_medication_scan_analysis(scan_id, result=None, error_message=None):
-    """Save a completed/failed scan without changing medication schedules."""
+    """Save the OCR result and atomically import eligible prescription rows."""
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
         if result is not None:
+            cursor.execute(
+                "SELECT parsed_result FROM ai_medication_scans WHERE id=%s FOR UPDATE",
+                (scan_id,),
+            )
+            scan = cursor.fetchone()
+            if not scan:
+                raise RuntimeError("Medication scan record is missing")
+            previous = scan[0] or {}
+            summary = previous.get("prescription_import") if isinstance(previous, dict) else None
+            if summary is None or summary["status"] == "failed":
+                cursor.execute("SAVEPOINT prescription_import")
+                try:
+                    summary = import_prescription(
+                        cursor, scan_id, result.get("prescription"), taipei_now().date(),
+                    )
+                except Exception as error:
+                    cursor.execute("ROLLBACK TO SAVEPOINT prescription_import")
+                    app.logger.error(
+                        "Prescription import failed: %s (%s)",
+                        type(error).__name__, getattr(error, "pgcode", None),
+                    )
+                    summary = {"status": "failed"}
+                cursor.execute("RELEASE SAVEPOINT prescription_import")
+            result["prescription_import"] = summary
             cursor.execute(
                 """
                 UPDATE ai_medication_scans
@@ -5903,7 +5994,7 @@ def save_medication_scan_analysis(scan_id, result=None, error_message=None):
                 """
                 UPDATE ai_medication_scans
                 SET processing_status='failed', original_text=%s
-                WHERE id=%s
+                WHERE id=%s AND processing_status <> 'completed'
                 """,
                 (safe_text(error_message or "辨識失敗", 1000), scan_id),
             )
@@ -5963,7 +6054,10 @@ def start_medication_scan_reply(event, scan_id, image_path, heading, *, received
         try:
             result = process_medication_scan(scan_id, image_path, metrics=metrics)
             error_stage = "reply"
-            text = heading + result["display_text"]
+            text = (
+                heading + import_message(result["prescription_import"])
+                + "\n\n" + result["display_text"]
+            )
             vision_ms = metrics.data["vision_ms"]
             if vision_ms is not None:
                 text += f"\n\nOpenAI 雲端辨識耗時：{vision_ms / 1000:.2f} 秒"
