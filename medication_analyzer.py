@@ -76,8 +76,10 @@ PRESCRIPTION_INSTRUCTIONS = """
 13 個欄位全部輸出後，另起一行輸出 <<<PRESCRIPTION_JSON>>>，下一行輸出單一 JSON 物件，不加 Markdown：
 {"patient_name":null,"prescribed_on":null,"medications":[{"name":null,"strength":null,"instructions":null,"dose":null,"total_quantity":null,"course_days":null,"course_ends_on":null,"daily":null,"as_needed":null,"times_per_day":null,"times":[]}]}
 此 JSON 供開藥資訊匯入，與上方 13 個顯示欄位分開。只抄圖片明確可見的內容，無法確認填 null。
-patient_name 必須是病患完整姓名；prescribed_on 必須是圖片標為開藥、處方或調劑的完整日期，照抄年、月、日。多個日期不一致或無法確定歸屬時填 null。不要用出生、回診、有效期限或拍照日期。
-列出每種可區分的藥物，name 放藥名，strength 放原文單位含量，instructions 放該藥完整用法，dose 放原文單次用量及單位。course_days 必須是明示療程天數的整數。
+patient_name 必須是病患完整姓名。先掃讀藥袋表頭與藥品表格，逐字查找「調劑日期」「調劑日」「處方日期」「開藥日期」各欄標籤旁的值，包含同列及下一列。
+prescribed_on 優先取清楚標示的完整調劑日期（調劑日期或調劑日）；只有未印調劑日期時才取清楚標示的處方日期或開藥日期。不同類別日期不必相同。同一優先層級有不同日期、日期看不清楚或歸屬不明時填 null。照抄年、月、日，保留民國年，不使用出生、回診、有效期限或拍照日期。
+列出每種可區分的藥物，name 放藥名，strength 放原文單位含量，instructions 放該藥完整用法，dose 放原文單次用量及單位。
+找「處方天數」「調劑天數」「給藥天數」「療程天數」表頭或欄位。欄位中的數字即使沒有印「天」，也照讀為 course_days 的整數。逐項核對表格欄位與藥物；共用天數只填給明確適用的藥物。頻率、總量和剩餘量都不能用來推算天數。
 course_ends_on 只填該藥明示的療程結束日，照抄完整年月日。請勿用藥品有效期限或回診日期，也不要自行推算。共用天數或結束日只有在明確適用於該藥時才可填入。
 total_quantity 只填該藥明示的調劑總量與單位，例如「7 錠」。不得用療程或單次量推算，也不得填每錠含量。
 daily 僅在確認每日固定服用時填 true；as_needed 僅在明確為固定用藥時填 false。times_per_day 必須是明示的每日次數整數。
