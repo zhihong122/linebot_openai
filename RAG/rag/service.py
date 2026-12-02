@@ -251,6 +251,21 @@ def _timed_answer(answer, sources, started):
     return {'answer': answer, 'sources': sources, 'elapsed_seconds': elapsed}
 
 
+def surgery_warning_excerpt(content, surgery):
+    """Select a complete surgery warning without unrelated leaflet bullets."""
+    pieces = re.split(r'[●•▪■◆]|\n\s*[-–]\s+', content)
+    pattern = SPECIFIC_SURGERY if SPECIFIC_SURGERY.search(surgery) else SURGERY_EVIDENCE
+    for piece in pieces:
+        piece = piece.strip()
+        if not piece or len(piece) > 450 or not pattern.search(piece):
+            continue
+        return re.sub(
+            r'\s*[(（]\s*Coronary artery bypass graft(?:ing)?\s*[,，]?\s*CABG\s*[)）]',
+            '（CABG）', piece, flags=re.I,
+        )
+    return ''
+
+
 def answer_drug_question(question, top_k=None, *, drug_id=None):
     started = time.perf_counter()
     surgery = surgery_query(question)
@@ -313,12 +328,16 @@ def answer_drug_question(question, top_k=None, *, drug_id=None):
         return _timed_answer(answer, sources, started)
     if surgery:
         for row in sources:
-            content = leaflet_content(row)
-            if row['section'] in SURGERY_SECTIONS and SURGERY_EVIDENCE.search(content):
-                return _timed_answer(
-                    '我找到這款藥的手術相關警語。請留意原文寫的適用條件，'
-                    '並由手術醫師或藥師核對是否適用於你的情況。\n\n'
-                    f'仿單原文 [1]\n{content}',
-                    [row], started,
-                )
+            if row['section'] not in SURGERY_SECTIONS:
+                continue
+            excerpt = surgery_warning_excerpt(leaflet_content(row), surgery)
+            if not excerpt:
+                continue
+            scope = (
+                '這條警語只適用於冠狀動脈繞道手術。若只知道是心血管手術，'
+                '可以用出院摘要上的手術名稱，請手術醫師或藥師確認。'
+                if SPECIFIC_SURGERY.search(excerpt)
+                else '這是仿單寫的手術警語。請用出院摘要上的手術名稱，向手術醫師或藥師確認是否適用。'
+            )
+            return _timed_answer(f'和手術有關的警語 [1]\n{excerpt}\n\n{scope}', [row], started)
     return _timed_answer('已找到這款藥的仿單，但這次未能產生回答。若涉及近期手術或用藥決定，請直接向醫師或藥師核對。', [], started)
