@@ -7,6 +7,7 @@ import re
 import uuid
 import threading
 import time
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -5717,11 +5718,18 @@ def handle_family_report_postback(event, action, params):
 # =========================================================
 
 _rag_slots = threading.BoundedSemaphore(4)
+_rag_chat_lock = threading.Lock()
+_rag_chats = OrderedDict()
+_rag_pending = set()
+_RAG_CHAT_TTL = 15 * 60
+_RAG_CHAT_LIMIT = 256
 
 
 def start_rag_reply(event, user_text):
-    """Acknowledge immediately; send the slow local-model answer to the same chat."""
-    if not user_text.strip().startswith("藥物查詢"):
+    """Run an explicit new drug query or a follow-up in the same private chat."""
+    text = user_text.strip()
+    follow_up = text.startswith("藥物追問")
+    if not (follow_up or text.startswith("藥物查詢")):
         return False
     if os.getenv("RAG_ENABLED", "false").lower() != "true":
         return False
@@ -5732,29 +5740,85 @@ def start_rag_reply(event, user_text):
     if not target:
         reply_text(event.reply_token, "目前無法辨識回覆對象，請在一對一聊天室重試。")
         return True
-    if not _rag_slots.acquire(blocking=False):
-        reply_text(event.reply_token, "目前藥物查詢較多，請稍後再試。")
+    private_id = getattr(source, "user_id", None) if getattr(source, "type", None) == "user" else None
+    question = text[4:].lstrip(" ：:")
+    if follow_up and not private_id:
+        reply_text(event.reply_token, "請在 Bot 私人聊天室使用藥物追問。")
         return True
+    if not question:
+        hint = "請在「藥物追問」後輸入問題。" if follow_up else "請輸入「藥物查詢 藥品完整名稱＋問題」。"
+        reply_text(event.reply_token, hint)
+        return True
+
+    rejection = None
+    history = []
+    drug_id = None
+    with _rag_chat_lock:
+        now = time.monotonic()
+        while _rag_chats and next(iter(_rag_chats.values()))[0] <= now:
+            _rag_chats.popitem(last=False)
+        context = _rag_chats.get(private_id)
+        if private_id in _rag_pending:
+            rejection = "上一個藥物問題還在查詢，請等回覆後再送出。"
+        elif follow_up and context is None:
+            rejection = "請先用「藥物查詢 藥品完整名稱＋問題」查詢，再接著追問。"
+        elif not _rag_slots.acquire(blocking=False):
+            rejection = "目前藥物查詢較多，請稍後再試。"
+        elif private_id:
+            _rag_pending.add(private_id)
+            if follow_up:
+                _, drug_id, history = context
+            else:
+                _rag_chats.pop(private_id, None)
+    if rejection:
+        reply_text(event.reply_token, rejection)
+        return True
+
+    rag_question = question
+    if follow_up:
+        prior_turns = "".join(
+            f"\n前次問題：{previous_question}\n前次回答：{previous_answer}"
+            for previous_question, previous_answer in history
+        )
+        rag_question = f"使用者本次問題：{question}{prior_turns}"
+
+    def release():
+        with _rag_chat_lock:
+            _rag_pending.discard(private_id)
+            _rag_slots.release()
 
     def run():
         api_client = None
         try:
-            answer = gpt_response(user_text)
+            answer, result = query_drug_rag(rag_question, drug_id=drug_id)
+            sources = result.get("sources") or []
+            matched_ids = {source["drug_id"] for source in sources
+                           if source.get("drug_id") is not None and source.get("candidate_count") == 1}
+            if private_id and len(matched_ids) == 1:
+                matched_id = next(iter(matched_ids))
+                turns = (history + [(question.replace("\n", " ")[:500],
+                                     result["answer"].replace("\n", " ")[:800])])[-4:]
+                with _rag_chat_lock:
+                    _rag_chats.pop(private_id, None)
+                    _rag_chats[private_id] = (time.monotonic() + _RAG_CHAT_TTL, matched_id, turns)
+                    if len(_rag_chats) > _RAG_CHAT_LIMIT:
+                        _rag_chats.popitem(last=False)
+                answer += "\n\n同一款藥可用「藥物追問＋問題」繼續詢問。"
             api_client, messaging_api = get_messaging_api()
             messaging_api.push_message(PushMessageRequest(
                 to=target, messages=[TextMessage(text=safe_text(answer))]))
         except Exception:
             app.logger.exception("Background RAG reply failed")
         finally:
+            release()
             if api_client is not None:
                 api_client.close()
-            _rag_slots.release()
 
     try:
         show_rag_loading(source)
         threading.Thread(target=run, daemon=True, name="drug-rag-query").start()
     except Exception:
-        _rag_slots.release()
+        release()
         raise
     return True
 
@@ -5961,6 +6025,24 @@ def start_elder_rag_reply(event, user_text, user_id, payload):
     return True
 
 
+def query_drug_rag(question, *, drug_id=None):
+    try:
+        from RAG.rag.service import answer_drug_question
+        result = answer_drug_question(question, drug_id=drug_id)
+        answer = (result.get("answer") or "目前沒有取得回應，請稍後再試。").strip()
+        sources = result.get("sources") or []
+        references = _rag_cited_references(answer, sources)
+        if references:
+            answer += "\n\n資料來源：\n" + "\n".join(references)
+        if sources:
+            answer += ("\n\n⚠️ 本回答由 AI 根據藥品資料庫產生，可能有誤，"
+                       "不能取代專業醫療建議。請勿自行停藥或調整劑量。")
+        return answer, result
+    except Exception:
+        app.logger.exception("RAG query failed")
+        return "藥物資料查詢暫時無法使用，請稍後再試，或請藥師協助確認。", {}
+
+
 def gpt_response(user_text, *, rag_drug_id=None):
     if user_text.strip().startswith("藥物查詢"):
         if os.getenv("RAG_ENABLED", "false").lower() != "true":
@@ -5968,21 +6050,8 @@ def gpt_response(user_text, *, rag_drug_id=None):
         question = user_text.strip()[len("藥物查詢"):].lstrip(" ：:")
         if not question:
             return "請輸入「藥物查詢 藥品完整名稱＋問題」。"
-        try:
-            from RAG.rag.service import answer_drug_question
-            result = answer_drug_question(question, drug_id=rag_drug_id)
-            answer = (result.get("answer") or "目前沒有取得回應，請稍後再試。").strip()
-            sources = result.get("sources") or []
-            references = _rag_cited_references(answer, sources)
-            if references:
-                answer += "\n\n資料來源：\n" + "\n".join(references)
-            if sources:
-                answer += ("\n\n⚠️ 本回答由 AI 根據藥品資料庫產生，可能有誤，"
-                           "不能取代專業醫療建議。請勿自行停藥或調整劑量。")
-            return answer
-        except Exception:
-            app.logger.exception("RAG query failed")
-            return "藥物資料查詢暫時無法使用，請稍後再試，或請藥師協助確認。"
+        answer, _ = query_drug_rag(question, drug_id=rag_drug_id)
+        return answer
     response = openai_client.responses.create(
         prompt={
             "id": (

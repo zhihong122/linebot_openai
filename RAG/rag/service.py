@@ -198,7 +198,7 @@ def search_drugs(question, top_k=None, use_vectors=True, *, drug_id=None):
         else:
             # Do not answer from another drug when the requested drug is unidentified.
             return []
-        return [_public_row(row) for row in cur.fetchall()]
+        return [dict(_public_row(row), candidate_count=len(ids)) for row in cur.fetchall()]
 
 
 def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=False):
