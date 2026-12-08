@@ -1901,6 +1901,14 @@ def _elder_medication_display(medication, identities):
     return identity["name_zh"] if identity else medication["medication_name"]
 
 
+def _elder_rag_medication_display(medication, identities):
+    identity = identities.get(str(medication["id"]), {})
+    for value in (medication.get("generic_name"), identity.get("ingredient")):
+        if value and value.strip() and value.strip() not in {"未標示", "未提供", "無法確認"}:
+            return value.strip()
+    return _elder_medication_display(medication, identities)
+
+
 def reply_elder_rag_medication_picker(event, patient, page=1):
     """列出長者目前仍在服用的藥物，作為 RAG 問答主題。"""
     medications = list_elder_active_medications(patient["patient_id"])
@@ -1918,15 +1926,21 @@ def reply_elder_rag_medication_picker(event, patient, page=1):
     page_medications = medications[start:start + page_size]
     identities = _elder_rag_names(page_medications)
 
+    labels = [_elder_rag_medication_display(medication, identities)[:20] for medication in page_medications]
+    duplicate_details = [
+        f"{start + index + 1}. {_elder_medication_display(medication, identities)}"
+        for index, (medication, label) in enumerate(zip(page_medications, labels))
+        if labels.count(label) > 1
+    ]
     items = [
         postback_item(
-            _elder_medication_display(medication, identities)[:20],
+            (f"{start + index + 1}. {label}" if labels.count(label) > 1 else label)[:20],
             (
                 "action=elder_medicine_select&mode=rag"
                 f"&medication_id={medication['id']}"
             ),
         )
-        for medication in page_medications
+        for index, (medication, label) in enumerate(zip(page_medications, labels))
     ]
     if page > 1:
         items.append(postback_item(
@@ -1944,6 +1958,7 @@ def reply_elder_rag_medication_picker(event, patient, page=1):
             (
                 "請選擇要詢問 RAG 的藥物："
                 + (f"（第 {page}/{total_pages} 頁）" if total_pages > 1 else "")
+                + ("\n" + "\n".join(duplicate_details) if duplicate_details else "")
             ),
             items,
         ),
@@ -2307,14 +2322,14 @@ def handle_elder_extended_postback(event, action, params):
                 return reply_elder_rag_medication_picker(event, patient)
             identities = _elder_rag_names([medication])
             identity = identities.get(str(medication["id"]), {})
-            display_name = _elder_medication_display(medication, identities)
+            display_name = _elder_rag_medication_display(medication, identities)
             payload = {
                 "patient_id": str(patient["patient_id"]),
                 "medication_id": str(medication["id"]),
                 "medication_name": display_name,
                 "source_medication_name": medication["medication_name"],
                 "rag_drug_id": identity.get("drug_id"),
-                "generic_name": medication.get("generic_name"),
+                "generic_name": identity.get("ingredient") or medication.get("generic_name"),
                 "dosage": medication.get("dosage"),
                 "history": [],
             }
@@ -5880,7 +5895,7 @@ def start_elder_rag_reply(event, user_text, user_id, payload):
     question = user_text.strip()
     medication_name = payload.get("medication_name") or "未命名藥物"
     identity_parts = [medication_name]
-    if payload.get("generic_name"):
+    if payload.get("generic_name") and payload["generic_name"] != medication_name:
         identity_parts.append(payload["generic_name"])
     if payload.get("dosage"):
         identity_parts.append(str(payload["dosage"]))

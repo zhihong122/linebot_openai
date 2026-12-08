@@ -38,6 +38,20 @@ class IdentityTests(unittest.TestCase):
     def test_chinese_without_manufacturer_prefix(self):
         self.assertEqual(self.resolve('商品名：未標示\n中文名：炎立消膜衣錠100毫克')['drug_id'], 10)
 
+    def test_partial_chinese_name_requires_corroboration(self):
+        observed = extract_identity(
+            "中文名：炎立消膜衣\n學名：Aceclofenac\n含量：100 mg\n劑型：膜衣錠"
+        )
+        candidate = dict(ASCOFEN, name_hit=True)
+        result = resolve_medication(observed, [candidate, OTHER], allow_partial=True)
+        self.assertEqual(result["drug_id"], 10)
+        duplicate = dict(candidate, drug_id=30, license_number="another")
+        result = resolve_medication(observed, [candidate, duplicate], allow_partial=True)
+        self.assertEqual(result["status"], "ambiguous")
+        observed.pop("ingredient")
+        result = resolve_medication(observed, [candidate, OTHER], allow_partial=True)
+        self.assertEqual(result["status"], "not_found")
+
     def test_wrong_strength_is_rejected(self):
         self.assertEqual(self.resolve(PHOTO.replace('100', '200'))['status'], 'not_found')
 

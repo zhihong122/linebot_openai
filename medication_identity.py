@@ -26,6 +26,13 @@ def present(value):
     return str(value or '').strip() not in MISSING
 
 
+def name_pattern(value):
+    key = clean(value)
+    if not present(key):
+        return None
+    return "%" + key.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+
 def extract_identity(name_block):
     """Parse new labeled OCR output; keep legacy combined names readable."""
     result = {'raw_name': name_block.strip()}
@@ -132,7 +139,7 @@ def _ingredient_tokens(text):
     return {token for token in re.findall(r'[a-z][a-z0-9-]*', text) if token not in ignored}
 
 
-def match_candidate(observed, candidate):
+def match_candidate(observed, candidate, *, allow_partial=False):
     """Return evidence only when supplied identity fields do not conflict."""
     if observed.get('conflicting_fields'):
         return None
@@ -163,15 +170,6 @@ def match_candidate(observed, candidate):
         tablets = {'tablet', 'film_tablet', 'sugar_tablet'}
         if not (actual_forms == {'tablet'} and expected_forms <= tablets):
             return None
-    observed_ingredient = observed.get('ingredient', '')
-    actual_ingredients = _ingredient_tokens(observed_ingredient)
-    expected_ingredients = _ingredient_tokens(candidate.get('ingredient', ''))
-    if actual_ingredients and expected_ingredients and actual_ingredients != expected_ingredients:
-        return None
-    if present(observed_ingredient) and not actual_ingredients:
-        compact = re.sub(r'\W', '', clean(observed_ingredient))
-        if compact and compact not in re.sub(r'\W', '', clean(candidate.get('ingredient'))):
-            return None
     manufacturer = clean(observed.get('manufacturer'))
     makers = re.findall(r'[「『"]([^」』"]+)[」』"]', candidate.get('name_zh') or '')
     if manufacturer and makers and manufacturer not in {clean(m) for m in makers}:
@@ -181,6 +179,7 @@ def match_candidate(observed, candidate):
     if actual_license and actual_license != expected_license:
         return None
     matched = []
+    partial = []
     for key, value, expected in (
         ('trade_name', trade, candidate.get('name_en')),
         ('name_zh', chinese, candidate.get('name_zh')),
@@ -188,11 +187,26 @@ def match_candidate(observed, candidate):
         if not present(value) or not expected:
             continue
         left, right = product_name(value), product_name(expected)
-        if not left or not right or left != right:
+        if left and left == right:
+            matched.append(key)
+        elif (
+            allow_partial and candidate.get("name_hit") and len(left or "") >= 3
+            and (left in right or clean(value) in clean(expected))
+        ):
+            partial.append(key)
+        else:
             return None
-        matched.append(key)
     if not matched and not trade and not chinese and raw:
         return None
+    observed_ingredient = observed.get('ingredient', '')
+    actual_ingredients = _ingredient_tokens(observed_ingredient)
+    expected_ingredients = _ingredient_tokens(candidate.get('ingredient', ''))
+    if actual_ingredients and expected_ingredients and actual_ingredients != expected_ingredients:
+        return None
+    if present(observed_ingredient) and not actual_ingredients:
+        compact = re.sub(r'\W', '', clean(observed_ingredient))
+        if compact and compact not in re.sub(r'\W', '', clean(candidate.get('ingredient'))):
+            return None
     corroboration = []
     if actual_strength and expected_strength:
         corroboration.append('strength')
@@ -205,15 +219,22 @@ def match_candidate(observed, candidate):
     if actual_license and expected_license:
         return ['license_number', *matched, *corroboration]
     # A generic ingredient alone is never a product identity.
+    if partial and not matched:
+        required = {'strength', 'ingredient'}
+        if not required.issubset(corroboration) or not (
+            {'manufacturer', 'dosage_form'}.intersection(corroboration)
+        ):
+            return None
+        return partial + corroboration
     if not matched or not corroboration:
         return None
     return matched + corroboration
 
 
-def resolve_medication(observed, candidates):
+def resolve_medication(observed, candidates, *, allow_partial=False):
     matches = []
     for candidate in candidates:
-        evidence = match_candidate(observed, candidate)
+        evidence = match_candidate(observed, candidate, allow_partial=allow_partial)
         if evidence:
             matches.append((candidate, evidence))
     ids = {candidate['drug_id'] for candidate, _ in matches}

@@ -207,20 +207,27 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
     Read-only: no new columns, aliases, migrations, or embeddings are required.
     Inspect all active product identities so a chunk limit cannot conceal ambiguity.
     """
-    from medication_identity import resolve_medication
+    from medication_identity import name_pattern, resolve_medication
     top_k = max(1, min(int(top_k), 30))
     with connection() as conn, conn.cursor() as cur:
         if precomputed:
             from .ordered_identity import find_identity
             identity = find_identity(cur, observed)
         else:
+            patterns = [name_pattern(observed.get(field)) for field in ('trade_name', 'name_zh')]
+            patterns = [pattern for pattern in patterns if pattern]
+            # Retain the existing product-name normalization for exact matching.
             cur.execute("""
-                SELECT id, source_id, license_number, name_zh, name_en, ingredient
+                SELECT id, source_id, license_number, name_zh, name_en, ingredient, EXISTS (
+                    SELECT 1 FROM unnest(%s::text[]) AS p(pattern)
+                    WHERE lower(normalize(name_zh, NFKC)) LIKE p.pattern ESCAPE '!'
+                       OR lower(normalize(name_en, NFKC)) LIKE p.pattern ESCAPE '!'
+                ) AS name_hit
                 FROM rag_drugs WHERE is_active ORDER BY id
-            """)
-            keys = ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en', 'ingredient')
+            """, (patterns,))
+            keys = ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en', 'ingredient', 'name_hit')
             candidates = [dict(zip(keys, row)) for row in cur.fetchall()]
-            identity = resolve_medication(observed, candidates)
+            identity = resolve_medication(observed, candidates, allow_partial=True)
         if metrics is not None:
             metrics.end("matching")
         if identity["status"] != "matched":
