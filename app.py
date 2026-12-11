@@ -7,7 +7,6 @@ import re
 import uuid
 import threading
 import time
-from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -22,6 +21,7 @@ from medication_rag import enrich_medication_result
 from medication_performance import MedicationPerformance
 from prescription_import import import_message, import_prescription
 from master_roles import MasterRoles
+import rag_memory
 
 from Richmenu.richmenu_manager import get_home_rich_menu_id
 from Richmenu.richmenu_paths import project_root, static_root
@@ -307,6 +307,8 @@ def init_database():
             ON temporary_rich_menu_sessions (status, expires_at)
             """
         )
+        if rag_enabled():
+            rag_memory.migrate(cursor)
         connection.commit()
 
     finally:
@@ -1165,6 +1167,11 @@ def temporary_rich_menu_cleanup_worker():
         except Exception:
             app.logger.error("清理暫時 Rich Menu 時發生錯誤")
             app.logger.error(traceback.format_exc())
+        if rag_enabled():
+            try:
+                rag_memory.purge(get_db_connection)
+            except Exception:
+                app.logger.warning("RAG memory expiry cleanup failed")
         time.sleep(TEMP_RICH_MENU_CLEANUP_SECONDS)
 
 
@@ -2331,7 +2338,7 @@ def handle_elder_extended_postback(event, action, params):
                 "rag_drug_id": identity.get("drug_id"),
                 "generic_name": identity.get("ingredient") or medication.get("generic_name"),
                 "dosage": medication.get("dosage"),
-                "history": [],
+                "rag_session": uuid.uuid4().hex,
             }
             set_operation_state(
                 line_user_id,
@@ -5733,15 +5740,86 @@ def handle_family_report_postback(event, action, params):
 # =========================================================
 
 _rag_slots = threading.BoundedSemaphore(4)
-_rag_chat_lock = threading.Lock()
-_rag_chats = OrderedDict()
-_rag_pending = set()
-_RAG_CHAT_TTL = 15 * 60
-_RAG_CHAT_LIMIT = 256
+_RAG_BUSY = "上一個藥物問題還在查詢，請等回覆後再送出。"
+_RAG_NO_SESSION = "請先用「藥物查詢 藥品完整名稱＋問題」開始查詢，再接著追問。"
+
+
+def rag_enabled():
+    return os.getenv("RAG_ENABLED", "false").lower() == "true"
+
+
+def _private_rag_scope(user_id):
+    user = get_app_user_by_line_id(user_id)
+    if not user:
+        return None
+    role = user["role"]
+    if role == "caregiver":
+        patient = get_selected_caregiver_patient(user_id, required=False)
+    elif role in {"elderly", "elder", "patient"}:
+        patient = get_elder_patient_by_line_user_id(user_id)
+    else:
+        patient = None
+    if role == "caregiver" and not patient:
+        return None
+    return (user_id, role, str(patient["patient_id"]) if patient else "personal")
+
+
+def _memory_rag(scope, question, *, follow_up=False, reset=False, selected_id=None):
+    started = time.perf_counter()
+    if rag_memory.ignore_question(question):
+        return "您好，可以繼續詢問藥品仿單上的資訊。", {}
+    if scope is None:
+        return query_drug_rag(question, drug_id=selected_id, memory="")
+    result = {}
+    try:
+        with rag_memory.session(get_db_connection, json.dumps(scope)) as session:
+            if session is None:
+                return _RAG_BUSY, {}
+            if reset:
+                session.clear()
+            drug_ids, entries = session.load()
+            if follow_up and not drug_ids:
+                return _RAG_NO_SESSION, {}
+            if selected_id is not None and (not drug_ids or selected_id not in drug_ids):
+                drug_ids, entries = [selected_id], []
+            loaded = time.perf_counter()
+            context, count, byte_count = rag_memory.select(entries, question)
+            if context is None:
+                return "本次對話保存的用藥資訊較多。請重新開始查詢，並提供本輪相關的最新資訊。", {}
+            selected = time.perf_counter()
+            answer, result = query_drug_rag(question, drug_ids=drug_ids, memory=context,
+                                               required_id=selected_id)
+            answered = time.perf_counter()
+            sources = result.get("sources", [])
+            matched = sorted({item["drug_id"] for item in sources
+                              if item.get("candidate_count") == 1})
+            # A newly verified medication set starts a fresh context.
+            if matched and matched != sorted(drug_ids):
+                entries = []
+            active_ids = matched or drug_ids
+            updated = rag_memory.remember(entries, question, result)
+            if active_ids and (sources or updated != entries):
+                session.save(active_ids, updated)
+            finished = time.perf_counter()
+            app.logger.info(
+                "RAG memory metrics load_ms=%.1f selection_ms=%.1f retrieval_ms=%.1f "
+                "inference_ms=%.1f update_ms=%.1f total_ms=%.1f selected_entries=%s history_bytes=%s",
+                (loaded - started) * 1000, (selected - loaded) * 1000,
+                result.get("retrieval_ms", 0), result.get("llm_inference_ms", 0),
+                (finished - answered) * 1000, (finished - started) * 1000, count, byte_count,
+            )
+            return answer, result
+    except Exception:
+        app.logger.warning("RAG memory database operation failed")
+        if result:
+            return answer, result
+        if follow_up:
+            return "暫時無法載入追問脈絡，請稍後再試或重新查詢完整藥品名稱。", {}
+        return query_drug_rag(question, drug_id=selected_id, memory="")
 
 
 def start_rag_reply(event, user_text):
-    """Run an explicit new drug query or a follow-up in the same private chat."""
+    """Run a new drug query or a follow-up in the same private chat."""
     text = user_text.strip()
     follow_up = text.startswith("藥物追問")
     if not (follow_up or text.startswith("藥物查詢")):
@@ -5765,67 +5843,30 @@ def start_rag_reply(event, user_text):
         reply_text(event.reply_token, hint)
         return True
 
-    rejection = None
-    history = []
-    drug_id = None
-    with _rag_chat_lock:
-        now = time.monotonic()
-        while _rag_chats and next(iter(_rag_chats.values()))[0] <= now:
-            _rag_chats.popitem(last=False)
-        context = _rag_chats.get(private_id)
-        if private_id in _rag_pending:
-            rejection = "上一個藥物問題還在查詢，請等回覆後再送出。"
-        elif follow_up and context is None:
-            rejection = "請先用「藥物查詢 藥品完整名稱＋問題」查詢，再接著追問。"
-        elif not _rag_slots.acquire(blocking=False):
-            rejection = "目前藥物查詢較多，請稍後再試。"
-        elif private_id:
-            _rag_pending.add(private_id)
-            if follow_up:
-                _, drug_id, history = context
-            else:
-                _rag_chats.pop(private_id, None)
-    if rejection:
-        reply_text(event.reply_token, rejection)
+    if not _rag_slots.acquire(blocking=False):
+        reply_text(event.reply_token, "目前藥物查詢較多，請稍後再試。")
         return True
-
-    rag_question = question
-    if follow_up:
-        prior_turns = "".join(
-            f"\n前次問題：{previous_question}\n前次回答：{previous_answer}"
-            for previous_question, previous_answer in history
-        )
-        rag_question = f"使用者本次問題：{question}{prior_turns}"
-
-    def release():
-        with _rag_chat_lock:
-            _rag_pending.discard(private_id)
-            _rag_slots.release()
 
     def run():
         api_client = None
         try:
-            answer, result = query_drug_rag(rag_question, drug_id=drug_id)
-            sources = result.get("sources") or []
-            matched_ids = {source["drug_id"] for source in sources
-                           if source.get("drug_id") is not None and source.get("candidate_count") == 1}
-            if private_id and len(matched_ids) == 1:
-                matched_id = next(iter(matched_ids))
-                turns = (history + [(question.replace("\n", " ")[:500],
-                                     result["answer"].replace("\n", " ")[:800])])[-4:]
-                with _rag_chat_lock:
-                    _rag_chats.pop(private_id, None)
-                    _rag_chats[private_id] = (time.monotonic() + _RAG_CHAT_TTL, matched_id, turns)
-                    if len(_rag_chats) > _RAG_CHAT_LIMIT:
-                        _rag_chats.popitem(last=False)
-                answer += "\n\n同一款藥可用「藥物追問＋問題」繼續詢問。"
+            scope = _private_rag_scope(private_id) if private_id else None
+            if follow_up and scope is None:
+                answer = "請先選擇您有權查看的患者，再開始藥物查詢。"
+            else:
+                answer, result = _memory_rag(scope, question, follow_up=follow_up,
+                                             reset=not follow_up)
+                if scope and result.get("sources"):
+                    answer += "\n\n可用「藥物追問＋問題」繼續詢問。"
+            if private_id and scope != _private_rag_scope(private_id):
+                return
             api_client, messaging_api = get_messaging_api()
             messaging_api.push_message(PushMessageRequest(
                 to=target, messages=[TextMessage(text=safe_text(answer))]))
         except Exception:
-            app.logger.exception("Background RAG reply failed")
+            app.logger.warning("Background RAG reply failed")
         finally:
-            release()
+            _rag_slots.release()
             if api_client is not None:
                 api_client.close()
 
@@ -5833,7 +5874,7 @@ def start_rag_reply(event, user_text):
         show_rag_loading(source)
         threading.Thread(target=run, daemon=True, name="drug-rag-query").start()
     except Exception:
-        release()
+        _rag_slots.release()
         raise
     return True
 
@@ -5873,177 +5914,68 @@ def _rag_cited_references(answer, sources):
 
 
 def start_elder_rag_reply(event, user_text, user_id, payload):
-    """針對長者已選藥物執行非同步 RAG 問答，並保留短期對話脈絡。"""
-    if os.getenv("RAG_ENABLED", "false").lower() != "true":
+    """Answer using the authorized, selected medication in a private conversation."""
+    if not rag_enabled():
         reply_text(event.reply_token, "RAG 藥物資訊尚未啟用，請稍後再試。")
         return True
-
-    source = event.source
-    target = (
-        getattr(source, "group_id", None)
-        or getattr(source, "room_id", None)
-        or getattr(source, "user_id", None)
-    )
-    if not target:
-        reply_text(event.reply_token, "目前無法辨識回覆對象，請在私人聊天室重試。")
+    if getattr(event.source, "type", None) != "user":
+        reply_text(event.reply_token, "請在私人聊天室繼續用藥問答。")
         return True
-
     if not _rag_slots.acquire(blocking=False):
         reply_text(event.reply_token, "目前 RAG 藥物查詢較多，請稍後再試。")
         return True
 
-    question = user_text.strip()
-    medication_name = payload.get("medication_name") or "未命名藥物"
-    identity_parts = [medication_name]
-    if payload.get("generic_name") and payload["generic_name"] != medication_name:
-        identity_parts.append(payload["generic_name"])
-    if payload.get("dosage"):
-        identity_parts.append(str(payload["dosage"]))
-    drug_identity = "｜".join(identity_parts)
-
-    history = payload.get("history")
-    if not isinstance(history, list):
-        history = []
-    recent_history = history[-2:]
-    history_text = ""
-    if recent_history:
-        history_lines = []
-        for item in recent_history:
-            if not isinstance(item, dict):
-                continue
-            history_lines.extend([
-                f"前次問題：{str(item.get('question') or '')[:500]}",
-                f"前次回答：{str(item.get('answer') or '')[:800]}",
-            ])
-        if history_lines:
-            history_text = "\n" + "\n".join(history_lines)
-
-    rag_question = (
-        f"目前選定藥物：{drug_identity}。\n"
-        f"使用者本次問題：{question}"
-        f"{history_text}"
-    )
-
-    answering_payload = dict(payload)
-    answering_payload["history"] = history
-    set_operation_state(
-        user_id,
-        "elder_rag_chat",
-        "elder_rag_answering",
-        answering_payload,
-    )
-
     def run():
         api_client = None
         try:
+            medication = get_patient_medication(payload["patient_id"], payload["medication_id"])
             rag_drug_id = payload.get("rag_drug_id")
-            if rag_drug_id is None:
-                known = _elder_rag_names([{
-                    "id": payload.get("medication_id"),
-                    "medication_name": payload.get("source_medication_name") or medication_name,
-                    "dosage": payload.get("dosage"),
-                }])
-                rag_drug_id = known.get(str(payload.get("medication_id")), {}).get("drug_id")
+            if medication and medication_is_current(medication, taipei_now().date()):
+                if rag_drug_id is None:
+                    known = _elder_rag_names([medication])
+                    rag_drug_id = known.get(str(medication["id"]), {}).get("drug_id")
+            else:
+                rag_drug_id = None
             if rag_drug_id is None:
                 answer = "目前無法唯一確認這筆用藥對應的仿單，請核對中文品名與藥品規格。"
             else:
-                answer = gpt_response("藥物查詢 " + rag_question, rag_drug_id=rag_drug_id)
+                scope = (user_id, "selected", payload["patient_id"], payload["medication_id"],
+                         payload.get("rag_session", "legacy"))
+                answer, _ = _memory_rag(scope, user_text.strip(), selected_id=rag_drug_id)
             current_state = get_operation_state(user_id)
-            current_payload = current_state.get("payload", {}) if current_state else {}
-            still_same_chat = (
-                current_state
-                and current_state.get("action") == "elder_rag_chat"
-                and str(current_payload.get("medication_id"))
-                == str(payload.get("medication_id"))
-            )
-            if not still_same_chat:
+            if (not current_state or current_state["action"] != "elder_rag_chat"
+                    or current_state["payload"] != payload):
                 return
-
-            updated_history = list(history)
-            updated_history.append({
-                "question": question[:500],
-                "answer": answer[:1200],
-            })
-            updated_payload = dict(payload)
-            updated_payload["history"] = updated_history[-4:]
-            set_operation_state(
-                user_id,
-                "elder_rag_chat",
-                "waiting_elder_rag_question",
-                updated_payload,
-            )
-
+            patient = get_elder_patient_by_line_user_id(user_id)
+            if str(patient["patient_id"]) != str(payload["patient_id"]):
+                return
             api_client, messaging_api = get_messaging_api()
-            messaging_api.push_message(
-                PushMessageRequest(
-                    to=target,
-                    messages=[
-                        TextMessage(
-                            text=safe_text(answer),
-                            quick_reply=QuickReply(
-                                items=elder_rag_control_items()
-                            ),
-                        )
-                    ],
-                )
-            )
+            messaging_api.push_message(PushMessageRequest(
+                to=user_id, messages=[TextMessage(
+                    text=safe_text(answer),
+                    quick_reply=QuickReply(items=elder_rag_control_items()),
+                )]))
         except Exception:
-            app.logger.exception("Elder medication RAG reply failed")
-            try:
-                set_operation_state(
-                    user_id,
-                    "elder_rag_chat",
-                    "waiting_elder_rag_question",
-                    payload,
-                )
-                if api_client is None:
-                    api_client, messaging_api = get_messaging_api()
-                messaging_api.push_message(
-                    PushMessageRequest(
-                        to=target,
-                        messages=[
-                            TextMessage(
-                                text=(
-                                    "藥物資料查詢暫時無法使用，請稍後再試，"
-                                    "或請醫師、藥師協助確認。"
-                                ),
-                                quick_reply=QuickReply(
-                                    items=elder_rag_control_items()
-                                ),
-                            )
-                        ],
-                    )
-                )
-            except Exception:
-                app.logger.exception("Unable to report elder RAG failure")
+            app.logger.warning("Elder medication RAG reply failed")
         finally:
             if api_client is not None:
                 api_client.close()
             _rag_slots.release()
 
     try:
-        show_rag_loading(source)
-        threading.Thread(
-            target=run,
-            daemon=True,
-            name="elder-drug-rag-query",
-        ).start()
+        show_rag_loading(event.source)
+        threading.Thread(target=run, daemon=True, name="elder-drug-rag-query").start()
     except Exception:
         _rag_slots.release()
-        set_operation_state(
-            user_id,
-            "elder_rag_chat",
-            "waiting_elder_rag_question",
-            payload,
-        )
         raise
     return True
 
 
-def query_drug_rag(question, *, drug_id=None):
+def query_drug_rag(question, *, drug_id=None, drug_ids=(), memory=None, required_id=None):
     try:
         from RAG.rag.service import answer_drug_question
-        result = answer_drug_question(question, drug_id=drug_id)
+        result = answer_drug_question(question, drug_id=drug_id, drug_ids=drug_ids,
+                                      memory=memory, required_id=required_id)
         answer = (result.get("answer") or "目前沒有取得回應，請稍後再試。").strip()
         sources = result.get("sources") or []
         references = _rag_cited_references(answer, sources)
@@ -6054,7 +5986,7 @@ def query_drug_rag(question, *, drug_id=None):
                        "不能取代專業醫療建議。請勿自行停藥或調整劑量。")
         return answer, result
     except Exception:
-        app.logger.exception("RAG query failed")
+        app.logger.warning("RAG query failed")
         return "藥物資料查詢暫時無法使用，請稍後再試，或請藥師協助確認。", {}
 
 
@@ -6263,10 +6195,11 @@ apple_health = register_apple_health(
 
 @app.route("/", methods=["GET"])
 def home():
-    return (
-        "LINE Bot is running. "
-        "Database: PostgreSQL"
-    )
+    headers = {"X-RAG-Memory": "enabled" if rag_enabled() else "disabled"}
+    commit = os.getenv("RENDER_GIT_COMMIT", "")
+    if re.fullmatch(r"[0-9a-f]{40}", commit):
+        headers["X-Deploy-Commit"] = commit
+    return "LINE Bot is running. Database: PostgreSQL", 200, headers
 
 
 @app.route("/callback", methods=["POST"])
@@ -6555,14 +6488,7 @@ def handle_text_message(event):
                         reply_elder_rag_medication_picker(event, patient)
                         return
 
-                    if step == "elder_rag_answering":
-                        reply_text(
-                            event.reply_token,
-                            "上一個問題仍在查詢中，請等待回覆後再繼續提問。",
-                        )
-                        return
-
-                    if step == "waiting_elder_rag_question":
+                    if step in {"elder_rag_answering", "waiting_elder_rag_question"}:
                         if str(patient["patient_id"]) != str(payload.get("patient_id")):
                             clear_operation_state(user_id)
                             reply_text(
