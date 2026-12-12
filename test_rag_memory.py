@@ -76,6 +76,17 @@ class SelectiveMemoryTests(unittest.TestCase):
 
 
 class MemoryWebhookIntegrationTests(unittest.TestCase):
+    def test_disabled_rag_commands_finish_without_general_ai_fallback(self):
+        reply = Mock()
+        start = load_function("start_rag_reply", dict(
+            rag_enabled=lambda: False, reply_text=reply,
+        ))
+        for text in ("藥物查詢 合成藥品", "藥物追問 副作用呢"):
+            self.assertTrue(start(SimpleNamespace(reply_token="test-token"), text))
+            self.assertIn("尚未啟用", reply.call_args.args[1])
+        self.assertFalse(start(None, "一般訊息"))
+        self.assertEqual(reply.call_count, 2)
+
     def test_scope_tracks_authorized_caregiver_patient(self):
         access = Mock(side_effect=[{"patient_id": "a"}, {"patient_id": "b"}, None])
         scope = load_function("_private_rag_scope", dict(

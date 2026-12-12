@@ -2333,11 +2333,7 @@ def handle_elder_extended_postback(event, action, params):
             payload = {
                 "patient_id": str(patient["patient_id"]),
                 "medication_id": str(medication["id"]),
-                "medication_name": display_name,
-                "source_medication_name": medication["medication_name"],
                 "rag_drug_id": identity.get("drug_id"),
-                "generic_name": identity.get("ingredient") or medication.get("generic_name"),
-                "dosage": medication.get("dosage"),
                 "rag_session": uuid.uuid4().hex,
             }
             set_operation_state(
@@ -5824,8 +5820,9 @@ def start_rag_reply(event, user_text):
     follow_up = text.startswith("藥物追問")
     if not (follow_up or text.startswith("藥物查詢")):
         return False
-    if os.getenv("RAG_ENABLED", "false").lower() != "true":
-        return False
+    if not rag_enabled():
+        reply_text(event.reply_token, "藥物查詢功能尚未啟用，請稍後再試。")
+        return True
     source = event.source
     target = (getattr(source, "group_id", None)
               or getattr(source, "room_id", None)
@@ -5990,15 +5987,7 @@ def query_drug_rag(question, *, drug_id=None, drug_ids=(), memory=None, required
         return "藥物資料查詢暫時無法使用，請稍後再試，或請藥師協助確認。", {}
 
 
-def gpt_response(user_text, *, rag_drug_id=None):
-    if user_text.strip().startswith("藥物查詢"):
-        if os.getenv("RAG_ENABLED", "false").lower() != "true":
-            return "藥物查詢功能尚未啟用，請稍後再試。"
-        question = user_text.strip()[len("藥物查詢"):].lstrip(" ：:")
-        if not question:
-            return "請輸入「藥物查詢 藥品完整名稱＋問題」。"
-        answer, _ = query_drug_rag(question, drug_id=rag_drug_id)
-        return answer
+def gpt_response(user_text):
     response = openai_client.responses.create(
         prompt={
             "id": (
