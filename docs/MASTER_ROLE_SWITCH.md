@@ -5,7 +5,7 @@
 
 ## 部署與啟用
 
-1. 將本次修改的 `app.py` 和新增的 `master_roles.py` 一起部署到目前的 Render Web Service。
+1. 將本次修改的 `app.py` 和新增的 `roles/master_roles.py` 一起部署到目前的 Render Web Service。
 2. 確認 `DATABASE_URL` 指向 LINE Bot 主資料庫（包含 `app_users`、`patients`）；不要指向只有 RAG 藥品知識的另一個資料庫。
 3. 設定環境變數：
 
@@ -97,5 +97,5 @@ WHERE s.user_id = u.id
 
 ```text
 python -m unittest discover -v
-python -m py_compile app.py master_roles.py
+python -m py_compile app.py roles/master_roles.py
 ```

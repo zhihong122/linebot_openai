@@ -5,13 +5,13 @@ import os
 import sys
 import types
 import unittest
-from medication_identity import resolve_medication
-from medication_performance import MedicationPerformance
+from medications.medication_identity import resolve_medication
+from medications.medication_performance import MedicationPerformance
 from pathlib import Path
-from prescription_import import import_message
+from medications.prescription_import import import_message
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('medication_rag', Path(__file__).with_name('medication_rag.py'))
+spec = importlib.util.spec_from_file_location('medication_rag', Path(__file__).resolve().parents[2] / 'medications' / 'medication_rag.py')
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
@@ -83,7 +83,7 @@ class ScanRAGTests(unittest.TestCase):
         os.environ['RAG_SHOW_TIMING'] = 'false'
         self.assertNotIn('RAG 處理耗時', self.run_scan()['display_text'])
     def test_background_push_keeps_timing_after_long_text(self):
-        tree = ast.parse(Path(__file__).with_name('app.py').read_text(encoding='utf-8'))
+        tree = ast.parse((Path(__file__).resolve().parents[2] / 'app.py').read_text(encoding='utf-8'))
         function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'start_medication_scan_reply')
         events = []
         text = '辨識結果' * 3000 + '\nRAG 處理耗時：1.23 秒'
@@ -113,7 +113,7 @@ class ScanRAGTests(unittest.TestCase):
         self.assertTrue(joined.endswith('RAG 處理耗時：1.23 秒'))
         self.assertTrue(all(len(m['text']) <= 4000 for p in pushes for m in p['messages']))
     def test_actual_process_enriches_before_save(self):
-        tree = ast.parse(Path(__file__).with_name('app.py').read_text(encoding='utf-8'))
+        tree = ast.parse((Path(__file__).resolve().parents[2] / 'app.py').read_text(encoding='utf-8'))
         function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'process_medication_scan')
         saved = []
         ns = dict(os=os, openai_client=None, analyze_medication_image=lambda **kw: {'display_text':self.text}, enrich_medication_result=mod.enrich_medication_result, save_medication_scan_analysis=lambda scan_id, **kw:saved.append(kw))

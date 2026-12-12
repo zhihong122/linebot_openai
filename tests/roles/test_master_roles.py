@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from master_roles import MasterRoles
+from roles.master_roles import MasterRoles
 
 
 OWNER = "U" + "1" * 32

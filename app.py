@@ -16,12 +16,12 @@ import requests
 from Health_Adapter.Google_Health_Adapter.google_health import register_google_health, HealthError
 from Health_Adapter.Apple_Health_Adapter.apple_health import register_apple_health
 from openai import OpenAI
-from medication_analyzer import analyze_medication_image
-from medication_rag import enrich_medication_result
-from medication_performance import MedicationPerformance
-from prescription_import import import_message, import_prescription
-from master_roles import MasterRoles
-import rag_memory
+from medications.medication_analyzer import analyze_medication_image
+from medications.medication_rag import enrich_medication_result
+from medications.medication_performance import MedicationPerformance
+from medications.prescription_import import import_message, import_prescription
+from roles.master_roles import MasterRoles
+from RAG.rag import memory as rag_memory
 
 from Richmenu.richmenu_manager import get_home_rich_menu_id
 from Richmenu.richmenu_paths import project_root, static_root

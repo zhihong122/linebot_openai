@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import time
-from rag_memory import INTERACTION, KINDS
+from .memory import INTERACTION, KINDS
 from .db import connection
 from . import config
 
@@ -209,7 +209,7 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
     Read-only: no new columns, aliases, migrations, or embeddings are required.
     Inspect all active product identities so a chunk limit cannot conceal ambiguity.
     """
-    from medication_identity import name_pattern, resolve_medication
+    from medications.medication_identity import name_pattern, resolve_medication
     top_k = max(1, min(int(top_k), 30))
     with connection() as conn, conn.cursor() as cur:
         if precomputed:

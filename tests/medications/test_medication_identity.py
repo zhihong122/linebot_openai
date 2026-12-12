@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from medication_identity import extract_identity, resolve_medication, strengths
+from medications.medication_identity import extract_identity, resolve_medication, strengths
 
 
 ASCOFEN = dict(drug_id=10, source_id=2121, license_number='衛署藥製字第057798號',
@@ -106,7 +106,7 @@ class IdentityTests(unittest.TestCase):
 
 class RetrievalTests(unittest.TestCase):
     def lookup(self, candidates):
-        path = Path(__file__).parent / 'RAG/rag/service.py'
+        path = Path(__file__).resolve().parents[2] / 'RAG/rag/service.py'
         tree = ast.parse(path.read_text(encoding='utf-8'))
         nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in ('search_medication_sources', '_public_row')]

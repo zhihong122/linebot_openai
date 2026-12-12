@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-import rag_memory
+from RAG.rag import memory as rag_memory
 from RAG.rag import service
-from test_image_role_integration import load_function
+from tests.integration.test_image_role_integration import load_function
 
 
 SOURCED = {"sources": [{"drug_id": 1}], "memory": {"kind": "other", "summary": "舊摘要"}}

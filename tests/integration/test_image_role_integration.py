@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-import test_master_roles as fixtures
+from tests.roles import test_master_roles as fixtures
 
 
-SOURCE = ast.parse(Path(__file__).with_name('app.py').read_text(encoding='utf-8'))
+SOURCE = ast.parse((Path(__file__).resolve().parents[2] / 'app.py').read_text(encoding='utf-8'))
 
 
 def load_function(name, namespace):

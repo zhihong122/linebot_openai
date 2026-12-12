@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import time
-from medication_identity import extract_identity
+from medications.medication_identity import extract_identity
 from RAG.rag.precomputed import enabled as precomputed_enabled
 
 logger = logging.getLogger(__name__)

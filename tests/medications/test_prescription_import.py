@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from medication_analyzer import PRESCRIPTION_SEPARATOR, split_prescription_output
-from prescription_import import import_prescription
-from test_image_role_integration import load_function
+from medications.medication_analyzer import PRESCRIPTION_SEPARATOR, split_prescription_output
+from medications.prescription_import import import_prescription
+from tests.integration.test_image_role_integration import load_function
 
 
 class PrescriptionImportTests(unittest.TestCase):

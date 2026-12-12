@@ -2,7 +2,7 @@
 import re
 from decimal import Decimal
 
-from medication_identity import _ingredient_tokens, clean, dosage_form, license_key, name_pattern, present
+from medications.medication_identity import _ingredient_tokens, clean, dosage_form, license_key, name_pattern, present
 
 PRIORITIES = ("trade_name", "name_zh", "strength", "manufacturer", "ingredient")
 OPHTHALMIC_FORMS = {"眼用軟膏", "眼藥膏", "點眼膏劑", "eye ointment", "ophthalmic ointment"}
