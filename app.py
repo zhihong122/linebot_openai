@@ -16,6 +16,7 @@ import requests
 from Health_Adapter.Google_Health_Adapter.google_health import register_google_health, HealthError
 from Health_Adapter.Apple_Health_Adapter.apple_health import register_apple_health
 from openai import OpenAI
+from medications import reminders
 from medications.medication_analyzer import analyze_medication_image
 from medications.medication_rag import enrich_medication_result
 from medications.medication_performance import MedicationPerformance
@@ -1540,6 +1541,7 @@ def ensure_today_scheduled_log(patient_id, medication):
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
+        reminders.lock(cursor, patient_id)
         # 舊資料庫未必已建立三欄唯一約束，因此不要依賴 ON CONFLICT。
         cursor.execute(
             """
@@ -1596,6 +1598,7 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
+        reminders.lock(cursor, patient["patient_id"])
         updated = []
         already_taken = []
 
@@ -3202,6 +3205,22 @@ def create_group_quick_menu(role, page=None):
         text=prompt,
         quick_reply=QuickReply(items=items),
     )
+
+
+def reply_med_reminder(event, command=None, data=None):
+    if getattr(event.source, "type", None) != "user":
+        return reply_text(event.reply_token, "請在 Bot 私人聊天室操作服藥提醒。")
+    if os.getenv("MED_REMINDERS_ENABLED") != "true":
+        return reply_text(event.reply_token, "服藥提醒服務尚未啟用。")
+    try:
+        text, buttons = reminders.handle(get_db_connection, get_user_id(event), command, data)
+    except Exception as error:
+        app.logger.error("Medication reminder failed: %s", type(error).__name__)
+        return reply_text(event.reply_token, "無法完成操作，請核對服藥紀錄或稍後再試。")
+    if buttons:
+        return reply_message(event.reply_token, make_quick_reply_message(
+            text, [postback_item(label, payload) for label, payload in buttons]))
+    return reply_text(event.reply_token, text)
 
 
 def make_quick_reply_message(text, items):
@@ -6334,6 +6353,9 @@ def handle_text_message(event):
 
         user_text = (event.message.text or "").strip()
 
+        if user_text in reminders.COMMANDS:
+            return reply_med_reminder(event, command=user_text)
+
         if user_text in {"連結 Google Health", "健康連結狀態", "同步健康步數", "解除 Google Health"}:
             if getattr(event.source, "type", None) != "user":
                 reply_text(event.reply_token, "請在 Bot 私人聊天室操作健康資料連結。")
@@ -6725,6 +6747,9 @@ def handle_postback(event):
             "role",
             [None],
         )[0]
+
+        if action == "med_slot":
+            return reply_med_reminder(event, data=params)
 
         if master_roles.handle_postback(event, action, params):
             return
