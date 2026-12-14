@@ -1,0 +1,152 @@
+"""Use a disposable PostgreSQL database only. All tables live in a fresh schema."""
+import os
+import unittest
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import parse_qs
+from unittest.mock import patch
+
+from medications import reminders as r
+
+
+class PushTests(unittest.TestCase):
+    @patch("medications.reminders.requests.post")
+    @patch.dict(os.environ, CHANNEL_ACCESS_TOKEN="test")
+    def test_retry_receipt(self, post):
+        post.return_value.status_code = 409
+        post.return_value.headers = {}
+        self.assertFalse(r.push("fake", {}, "key"))
+        post.return_value.headers["x-line-accepted-request-id"] = "ok"
+        self.assertTrue(r.push("fake", {}, "key"))
+        self.assertEqual(post.call_args.kwargs["headers"]["X-Line-Retry-Key"], "key")
+
+
+@unittest.skipUnless(os.getenv("MED_TEST_DSN"), "Set MED_TEST_DSN to a disposable PostgreSQL database")
+class Flow(unittest.TestCase):
+    def setUp(self):
+        import psycopg2
+        self.db = psycopg2.connect(os.environ["MED_TEST_DSN"])
+        self.cur = self.db.cursor()
+        self.schema = "med_test_"+uuid.uuid4().hex
+        self.addCleanup(self.cleanup)
+        self.sql("CREATE SCHEMA "+self.schema+"; SET search_path TO "+self.schema)
+        self.sql("""
+        CREATE TABLE roles(id int,code text);
+        CREATE TABLE app_users(id int,role_id int,line_user_id text,is_active boolean default true);
+        CREATE TABLE patients(id int,linked_user_id int,full_name text,is_active boolean default true);
+        CREATE TABLE families(id int,is_active boolean);
+        CREATE TABLE family_members(user_id int,family_id int,member_role text,is_active boolean);
+        CREATE TABLE caregiver_patient_assignments(elder_user_id int,caregiver_user_id int,is_active boolean);
+        CREATE TABLE medications(id int,patient_id int,medication_name text,start_date date,
+            end_date date,is_active boolean default true);
+        CREATE TABLE medication_schedules(id int,medication_id int,schedule_time time,
+            starts_on date,ends_on date,is_active boolean default true,weekdays int[] default '{1,2,3,4,5,6,7}');
+        CREATE TABLE medication_logs(id serial primary key,patient_id int,schedule_id int,
+            medication_id int,scheduled_at timestamptz,status text,created_at timestamptz,
+            updated_at timestamptz,taken_at timestamptz,reported_by int,note text,
+            scheduled_local_date date generated always as ((scheduled_at at time zone 'Asia/Taipei')::date) stored);
+        INSERT INTO roles VALUES(1,'elderly'),(2,'family'),(3,'caregiver');
+        INSERT INTO app_users VALUES(1,1,'E'),(2,2,'F'),(3,3,'C'),(4,2,'X');
+        INSERT INTO patients VALUES(7,1,'Test');
+        INSERT INTO families VALUES(1,true);
+        INSERT INTO family_members VALUES(1,1,'elderly',true),(2,1,'family',true);
+        INSERT INTO caregiver_patient_assignments VALUES(1,3,true);
+        INSERT INTO medications VALUES(1,7,'A',NULL,NULL),(2,7,'B',NULL,NULL),(3,7,'D',NULL,'2026-12-13');
+        INSERT INTO medication_schedules VALUES(1,1,'23:45'),(2,2,'23:45'),(3,3,'23:45'),(4,1,'23:55');
+        """)
+        self.db.commit()
+        self.sql(Path(r.__file__).with_suffix(".sql").read_text(encoding="utf-8-sig"))
+        self.now = datetime(2026, 12, 14, 23, 45, tzinfo=r.TZ)
+        self.sent = []
+        self.setting("開啟服藥提醒")
+
+    def cleanup(self):
+        self.db.rollback()
+        self.sql("DROP SCHEMA IF EXISTS "+self.schema+" CASCADE")
+        self.db.commit()
+        self.db.close()
+
+    def sql(self, q):
+        self.cur.execute(q)
+
+    def setting(self, cmd):
+        with self.db:
+            return r.settings(self.cur, "E", cmd, self.now-timedelta(minutes=1))
+
+    def tick(self, minutes, ok=True):
+        return r.run(self.db, lambda *args: self.sent.append(args) or ok,
+                     lambda: self.now+timedelta(minutes=minutes))
+
+    def button(self, n=0):
+        return parse_qs(self.sent[0][1]["quickReply"]["items"][n]["action"]["data"])
+
+    def click(self, data, who="E", minutes=1):
+        with self.db:
+            return r.action(self.cur, who, data, self.now+timedelta(minutes=minutes))
+
+    def test_exact_slot_and_owner(self):
+        self.tick(-1)
+        self.assertFalse(self.sent)
+        self.tick(0)
+        self.tick(5)
+        self.assertEqual(len(self.sent), 1)
+        self.assertFalse(self.click(self.button(), "X")[1])
+        text, buttons = self.click(self.button())
+        self.assertIn("・A", text)
+        self.assertIn("・B", text)
+        confirm = parse_qs(buttons[0][1])
+        self.assertFalse(self.click(confirm, "F")[1])
+        self.tick(10)
+        self.assertIn("2 項", self.click(confirm, minutes=20)[0])
+        self.assertFalse(self.click(confirm, minutes=21)[1])
+        self.tick(30)
+        self.sql("SELECT schedule_id,status FROM medication_logs ORDER BY 1")
+        self.assertEqual(self.cur.fetchall(), [(1,"taken"),(2,"taken"),(4,"scheduled")])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_repeat_and_contacts_across_midnight(self):
+        self.setting("開啟未回報通知")
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        for n in (0, 29, 30, 35, 59, 60, 65, 95):
+            self.tick(n)
+        self.assertEqual(sorted(x[0] for x in self.sent), ["C","E","E","F"])
+        self.sql("SELECT DISTINCT status FROM medication_logs")
+        self.assertEqual(self.cur.fetchall(), [("scheduled",)])
+
+    def test_revoked_and_new_connections(self):
+        self.setting("開啟未回報通知")
+        self.sql("UPDATE caregiver_patient_assignments SET is_active=false; UPDATE families SET is_active=false")
+        self.sql("INSERT INTO families VALUES(2,true); INSERT INTO family_members VALUES(1,2,'elderly',true),(4,2,'family',true)")
+        self.tick(60)
+        self.assertNotIn("X", [x[0] for x in self.sent])
+        self.assertFalse(any(x[0]!="E" for x in self.sent))
+
+    def test_retry_and_disable(self):
+        self.assertEqual(self.tick(0, False)["failed"], 1)
+        self.tick(5)
+        self.assertEqual(self.sent[0][2], self.sent[1][2])
+        self.setting("關閉服藥提醒")
+        self.tick(30)
+        self.assertEqual(len(self.sent), 2)
+        self.assertFalse(self.click(self.button())[1])
+
+    def test_snooze(self):
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        self.tick(0)
+        self.click(self.button(1))
+        self.tick(10)
+        self.assertEqual(len(self.sent), 1)
+        for n in (11,30,60):
+            self.tick(n)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_stale_confirmation(self):
+        self.tick(0)
+        data = parse_qs(self.click(self.button())[1][0][1])
+        self.sql("UPDATE medications SET is_active=false WHERE id=1")
+        self.assertIn("・B", self.click(data)[0])
+        self.sql("SELECT count(*) FROM medication_logs WHERE status='taken'")
+        self.assertEqual(self.cur.fetchone()[0], 0)
+
+
