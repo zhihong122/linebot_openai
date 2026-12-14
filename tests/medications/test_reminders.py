@@ -33,7 +33,7 @@ class Flow(unittest.TestCase):
         self.sql("CREATE SCHEMA "+self.schema+"; SET search_path TO "+self.schema)
         self.sql("""
         CREATE TABLE roles(id int,code text);
-        CREATE TABLE app_users(id int,role_id int,line_user_id text,is_active boolean default true);
+        CREATE TABLE app_users(id int,role_id int,line_user_id text,is_active boolean default true,display_name text);
         CREATE TABLE patients(id int,linked_user_id int,full_name text,is_active boolean default true);
         CREATE TABLE families(id int,is_active boolean);
         CREATE TABLE family_members(user_id int,family_id int,member_role text,is_active boolean);
@@ -48,6 +48,7 @@ class Flow(unittest.TestCase):
             scheduled_local_date date generated always as ((scheduled_at at time zone 'Asia/Taipei')::date) stored);
         INSERT INTO roles VALUES(1,'elderly'),(2,'family'),(3,'caregiver');
         INSERT INTO app_users VALUES(1,1,'E'),(2,2,'F'),(3,3,'C'),(4,2,'X');
+        UPDATE app_users SET display_name=line_user_id;
         INSERT INTO patients VALUES(7,1,'Test');
         INSERT INTO families VALUES(1,true);
         INSERT INTO family_members VALUES(1,1,'elderly',true),(2,1,'family',true);
@@ -149,4 +150,51 @@ class Flow(unittest.TestCase):
         self.sql("SELECT count(*) FROM medication_logs WHERE status='taken'")
         self.assertEqual(self.cur.fetchone()[0], 0)
 
+    def test_contact_selection_and_cancel(self):
+        def menu(data):
+            with self.db:
+                return r.settings(self.cur, "E", "通知對象", self.now, data)
+        text, buttons = menu({})
+        self.assertIn("目前授權 0 人", text)
+        grant = parse_qs(next(payload for label, payload in buttons if label.endswith(" F")))
+        self.assertIn("目前授權 1 人", menu(grant)[0])
+        self.assertIn("目前授權 1 人", menu(grant)[0])
+        self.assertIn("目前授權 0 人", menu(parse_qs(next(payload for label, payload in menu({})[1] if label.endswith(" F"))))[0])
+        menu(grant)
+        self.tick(60)
+        self.assertEqual([x[0] for x in self.sent if x[0] != "E"], ["F"])
 
+    def test_disable_requires_confirmation(self):
+        _, buttons = self.setting("確認關閉")
+        self.assertEqual(buttons[0][1], "action=med_disable_yes")
+        self.tick(0)
+        self.assertEqual(len(self.sent), 1)
+        self.setting("關閉服藥提醒")
+        self.tick(30)
+        self.assertEqual(len(self.sent), 1)
+
+
+class MenuTest(unittest.TestCase):
+    def test_medication_png_navigation(self):
+        import importlib.util
+        import sys
+        from unittest.mock import Mock
+        spec = importlib.util.spec_from_file_location(
+            "Richmenu.menu_test", Path(__file__).resolve().parents[2]/"Richmenu"/"patient_richmenu.py")
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"Richmenu.richmenu_common": Mock()}):
+            spec.loader.exec_module(module)
+        menus = module.MENU_DEFINITIONS
+        self.assertEqual(menus["my_medication"]["image"], "elder_my_medication_menu.png")
+        self.assertEqual(menus["med_manage"]["image"], "elder_med_manage.png")
+        first = menus["my_medication"]["menu"]["areas"]
+        second = menus["med_manage"]["menu"]["areas"]
+        self.assertEqual(first[4]["action"]["richMenuAliasId"], menus["med_manage"]["alias"])
+        self.assertEqual(second[5]["action"]["richMenuAliasId"], menus["my_medication"]["alias"])
+        self.assertEqual([x["action"]["data"] for x in second[:5]], [
+            "action=elder_today_all", "action=med_enable", "action=med_disable",
+            "action=elder_medicine_stop", "action=med_contacts"])
+        for areas in (first,second):
+            self.assertEqual(len(areas), 6)
+            for i,a in enumerate(areas):
+                self.assertEqual(a["bounds"]["y"], 244 if i<3 else 925)

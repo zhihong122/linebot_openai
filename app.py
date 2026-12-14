@@ -6748,6 +6748,13 @@ def handle_postback(event):
             [None],
         )[0]
 
+        reminder_commands = {
+            "med_enable": "開啟服藥提醒", "med_disable": "確認關閉",
+            "med_disable_yes": "關閉服藥提醒", "med_status": "服藥提醒狀態",
+            "med_contacts": "通知對象", "med_contacts_off": "關閉未回報通知",
+        }
+        if action in reminder_commands:
+            return reply_med_reminder(event, command=reminder_commands[action], data=params)
         if action == "med_slot":
             return reply_med_reminder(event, data=params)
 

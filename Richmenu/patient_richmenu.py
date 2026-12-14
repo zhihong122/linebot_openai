@@ -40,7 +40,8 @@ def find_patient_image_dir():
     required_images = [
         "elder_main_menu.jpg",
         "elder_today_medication_menu.jpg",
-        "elder_my_medication_menu.jpg",
+        "elder_my_medication_menu.png",
+        "elder_med_manage.png",
         "elder_medication_report_menu.jpg",
         "elder_discomfort_menu.jpg",
         "elder_calendar_menu.jpg",
@@ -67,6 +68,21 @@ def find_patient_image_dir():
 
 
 IMAGE_DIR = None  # Resolve only when creating menus; imports no longer fail if images are absent.
+
+
+def medication_grid(entries):
+    # Both 2500x1686 PNGs have a non-interactive blue heading.
+    xs, ys = (0, 841, 1690, 2500), (244, 925, 1686)
+    areas = []
+    for index, (label, target) in enumerate(entries):
+        row, col = divmod(index, 3)
+        bounds = dict(x=xs[col], y=ys[row], width=xs[col+1]-xs[col], height=ys[row+1]-ys[row])
+        if target.startswith("@"):
+            action = dict(type="richmenuswitch", richMenuAliasId=target[1:], data="switch-"+target[1:])
+        else:
+            action = dict(type="postback", label=label, data="action="+target, displayText=label)
+        areas.append(dict(bounds=bounds, action=action))
+    return areas
 
 
 MENU_DEFINITIONS = {
@@ -195,69 +211,40 @@ MENU_DEFINITIONS = {
         "image": "elder_today_medication_menu.jpg",
         "alias": "elder_today_medication",
     },
+    "med_manage": {
+        "menu": {
+            "size": {"width": 2500, "height": 1686},
+            "selected": True,
+            "name": "長者服藥管理",
+            "chatBarText": "服藥管理",
+            "areas": medication_grid([
+                ("服藥時間", "elder_today_all"),
+                ("開啟提醒", "med_enable"),
+                ("關閉提醒", "med_disable"),
+                ("停用藥物", "elder_medicine_stop"),
+                ("通知對象", "med_contacts"),
+                ("返回", "@elder_my_medication"),
+            ]),
+        },
+        "image": "elder_med_manage.png",
+        "alias": "elder_med_manage",
+    },
     "my_medication": {
         "menu": {
             "size": {"width": 2500, "height": 1686},
             "selected": True,
             "name": "長者我的藥物",
-            "chatBarText": "返回主選單",
-            "areas": [
-                {
-                    "bounds": {"x": 0, "y": 0, "width": 833, "height": 843},
-                    "action": {
-                        "type": "postback",
-                        "label": "開藥清單",
-                        "data": "action=elder_medicine_list",
-                        "displayText": "開藥清單",
-                    },
-                },
-                {
-                    "bounds": {"x": 834, "y": 0, "width": 833, "height": 843},
-                    "action": {
-                        "type": "postback",
-                        "label": "RAG藥物資訊",
-                        "data": "action=elder_medicine_info",
-                        "displayText": "RAG藥物資訊",
-                    },
-                },
-                {
-                    "bounds": {"x": 1663, "y": 0, "width": 837, "height": 843},
-                    "action": {
-                        "type": "postback",
-                        "label": "藥量剩餘",
-                        "data": "action=elder_medicine_remaining",
-                        "displayText": "藥量剩餘",
-                    },
-                },
-                {
-                    "bounds": {"x": 0, "y": 843, "width": 833, "height": 843},
-                    "action": {
-                        "type": "postback",
-                        "label": "拍攝藥單",
-                        "data": "action=elder_medicine_capture",
-                        "displayText": "拍攝藥單",
-                    },
-                },
-                {
-                    "bounds": {"x": 834, "y": 843, "width": 833, "height": 843},
-                    "action": {
-                        "type": "postback",
-                        "label": "停用藥物",
-                        "data": "action=elder_medicine_stop",
-                        "displayText": "停用藥物",
-                    },
-                },
-                {
-                    "bounds": {"x": 1663, "y": 843, "width": 837, "height": 843},
-                    "action": {
-                        "type": "richmenuswitch",
-                        "richMenuAliasId": "elder_main",
-                        "data": "switch-to-elder-main",
-                    },
-                },
-            ],
+            "chatBarText": "我的藥物",
+            "areas": medication_grid([
+                ("開藥清單", "elder_medicine_list"),
+                ("RAG藥物資訊", "elder_medicine_info"),
+                ("藥量剩餘", "elder_medicine_remaining"),
+                ("拍攝藥單", "elder_medicine_capture"),
+                ("服藥提醒", "@elder_med_manage"),
+                ("返回", "@elder_main"),
+            ]),
         },
-        "image": "elder_my_medication_menu.jpg",
+        "image": "elder_my_medication_menu.png",
         "alias": "elder_my_medication",
     },
     "medication_report": {

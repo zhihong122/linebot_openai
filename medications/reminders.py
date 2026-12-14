@@ -57,7 +57,41 @@ def contacts(cur, owner):
     return dict(cur.fetchall())
 
 
-def settings(cur, line, command, now):
+def contact_menu(cur, patient, owner, active, ids, data):
+    if not active:
+        return "目前沒有可通知的家屬或看護。", []
+    cur.execute("""SELECT id::text,coalesce(nullif(display_name,''),'未命名')
+                   FROM app_users WHERE id::text=ANY(%s) ORDER BY 2,1""", (list(active),))
+    people = cur.fetchall()
+    offset = min(max(0, int(data.get("page", ["0"])[0])), (len(people)-1)//9)*9
+    visible = people[offset:offset+9]
+    keys = {hashlib.sha256(f"{patient}:{owner}:{uid}:{active[uid]}".encode()).hexdigest()[:24]: uid
+            for uid, name in visible}
+    key = data.get("person", [""])[0]
+    if key in keys and data.get("allow") in (["yes"], ["no"]):
+        if data["allow"] == ["yes"]:
+            ids.add(keys[key])
+        else:
+            ids.discard(keys[key])
+        cur.execute("UPDATE med_reminder_settings SET contacts=%s WHERE patient=%s AND owner_id=%s",
+                    (sorted(ids), patient, owner))
+    lines = ["未回報滿 60 分鐘後，已授權的人會收到您的姓名和服藥時段。",
+             f"目前授權 {len(ids)} 人，請點下方按鈕調整。"]
+    buttons = []
+    for i, (key, (uid, name)) in enumerate(zip(keys, visible), offset+1):
+        enabled = uid in ids
+        lines.append(f"{i}. {name[:40]}（{'已授權' if enabled else '未授權'}）")
+        label = ("取消授權" if enabled else "授權")+f" {i} {name[:10]}"
+        buttons.append((label, f"action=med_contacts&page={offset//9}&person={key}&allow={'no' if enabled else 'yes'}"))
+    if offset:
+        buttons.append(("上一頁", f"action=med_contacts&page={offset//9-1}"))
+    if offset+9 < len(people):
+        buttons.append(("下一頁", f"action=med_contacts&page={offset//9+1}"))
+    buttons.append(("全部關閉", "action=med_contacts_off"))
+    return "\n".join(lines), buttons
+
+
+def settings(cur, line, command, now, data=None):
     cur.execute("SELECT p.id::text,u.id::text"+OWNER+" AND u.line_user_id=%s", (line,))
     rows = cur.fetchall()
     if len(rows) != 1:
@@ -67,6 +101,9 @@ def settings(cur, line, command, now):
     cur.execute("SELECT contacts FROM med_reminder_settings WHERE patient=%s AND owner_id=%s",
                 (patient, owner))
     row = cur.fetchone()
+    if command == "確認關閉":
+        return "關閉後，本人及照護人員都不再收到服藥通知。原有排程與紀錄會保留。", [
+            ("確認關閉", "action=med_disable_yes"), ("取消", "action=med_status")]
     if command == "關閉服藥提醒":
         cur.execute("DELETE FROM med_reminder_settings WHERE patient=%s", (patient,))
         return "服藥提醒及未回報通知已關閉。", []
@@ -77,11 +114,13 @@ def settings(cur, line, command, now):
                 owner_id=excluded.owner_id,enabled_at=excluded.enabled_at,contacts='{}'""",
                         (patient, owner, now))
         return ("服藥提醒已開啟，依既有排程通知。30 分鐘未回報會再提醒一次。"
-                "輸入「服藥提醒狀態」查看通知設定。"), []
+                "輸入「服藥提醒狀態」查看通知設定。"), [("通知對象", "action=med_contacts")]
     if not row:
-        return "目前未開啟。輸入「開啟服藥提醒」可接收個人提醒。", []
+        return "目前未開啟服藥提醒。請先啟用個人提醒，再選擇通知對象。", [("開啟提醒", "action=med_enable")]
     active = contacts(cur, owner)
     ids = set(row[0]).intersection(active)
+    if command == "通知對象":
+        return contact_menu(cur, patient, owner, active, ids, data or {})
     if command in {"開啟未回報通知", "關閉未回報通知"}:
         ids = set(active) if command.startswith("開啟") else set()
         cur.execute("UPDATE med_reminder_settings SET contacts=%s WHERE patient=%s",
@@ -168,7 +207,7 @@ def handle(connect, line, command=None, data=None):
     now = datetime.now(TZ)
     with closing(connect()) as db, db, db.cursor() as cur:
         if command:
-            return settings(cur, line, command, now)
+            return settings(cur, line, command, now, data)
         return action(cur, line, data, now)
 
 
