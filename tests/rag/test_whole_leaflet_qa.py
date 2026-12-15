@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from RAG.rag import service
-from tests.stream_mock import empty, stream
+from tests.stream_mock import stream
 
 PREFIX = '藥品：炎立消膜衣錠100毫克；英文：Ascofen；許可證：測試\n章節：{}\n'
 
@@ -84,17 +84,26 @@ class NotInLeaflet(unittest.TestCase):
         self.assertIn('仿單未提及飲酒', result['answer'])
         self.assertEqual(result['answer_mode'], 'not_in_leaflet')
 
+    def test_long_leaflet_without_alcohol_still_skips_model(self):
+        # Like the real 炎立消 record: about 4300 characters, no 酒 in any section.
+        rows = LEAFLET + [row('警語／注意事項', '注意事項內容。' * 400, order=i) for i in range(1, 3)]
+        with patch.object(service, 'EVIDENCE_BUDGET', 3000):
+            result, create = ask('能不能喝酒呢？', stream('不應呼叫'), rows=rows)
+        create.assert_not_called()
+        self.assertIn('仿單未提及飲酒', result['answer'])
+
+    def test_alcohol_outside_the_budgeted_evidence_goes_to_model(self):
+        rows = LEAFLET + [row('副作用', '某某反應。' * 400, order=1),
+                          row('警語／注意事項', '服藥期間避免飲酒。', order=2)]
+        with patch.object(service, 'EVIDENCE_BUDGET', 900):
+            _, create = ask('可以喝酒嗎', stream('回答'), rows=rows)
+        create.assert_called()
+
     def test_alcohol_mentioned_goes_to_model(self):
         rows = LEAFLET + [row('警語／注意事項', '服藥期間飲酒可能增加胃腸出血風險。', order=1)]
         result, create = ask('可以喝酒嗎', stream('仿單提到飲酒 [1]'), rows=rows)
         create.assert_called()
         self.assertIn('仿單提到飲酒', result['answer'])
-
-    def test_partial_evidence_never_claims_not_mentioned(self):
-        filler = [row('副作用', '某某反應。' * 120, order=i) for i in range(6)]
-        with patch.object(service, 'EVIDENCE_BUDGET', 900):
-            _, create = ask('可以喝酒嗎', stream('回答'), rows=LEAFLET + filler)
-        create.assert_called()
 
 
 class Fallback(unittest.TestCase):

@@ -454,9 +454,10 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                     unresolved=True)
     evidence = '\n\n'.join(evidence_parts)
 
-    # Deterministic, provable shortcut: alcohol asked explicitly, whole leaflet has no 酒.
-    if (len(leaflets) == 1 and complete and '酒' in current
-            and not any('酒' in leaflet_content(row) for row in sources)):
+    # Deterministic, provable shortcut: alcohol asked explicitly and no chunk of the whole
+    # leaflet (not just the evidence that fits the budget) mentions 酒.
+    if (len(leaflets) == 1 and '酒' in current
+            and not any('酒' in leaflet_content(row) for row in leaflets[0])):
         result = _timed_answer('這款藥的仿單未提及飲酒。\n\n仿單沒寫不代表沒有風險或可以放心，請向醫師或藥師確認。',
                                sources[:1], started)
         result.update(answer_mode='not_in_leaflet', unresolved=True, memory={},
