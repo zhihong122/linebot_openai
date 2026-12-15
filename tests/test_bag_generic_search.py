@@ -53,3 +53,7 @@ class BagSearchTest(unittest.TestCase):
         self.assertEqual(generic_match(self.obs, [row])["status"], "matched")
         self.assertEqual(generic_match(dict(self.obs, manufacturer="乙"), [row])["reason"],
                          "review_required")
+
+    def test_per_tablet_ingredient(self):
+        row = dict(self.row, ingredient='每錠 Exampledrug 100mg。')
+        self.assertEqual(generic_match(self.obs, [row])['status'], 'matched')
