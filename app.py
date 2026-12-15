@@ -19,6 +19,7 @@ from openai import OpenAI
 from medications import reminders
 from medications.medication_analyzer import analyze_medication_image
 from medications.medication_rag import enrich_medication_result
+from medications import medication_pick
 from medications.medication_performance import MedicationPerformance
 from medications.prescription_import import import_message, import_prescription
 from roles.master_roles import MasterRoles
@@ -6116,6 +6117,63 @@ def process_medication_scan(scan_id, image_path, *, metrics=None):
 
 
 
+def handle_medication_pick(event, params):
+    """Supplement a scan with the product the uploader picked from its stored candidates."""
+    scan_id, choice = medication_pick.parse(params)
+    if scan_id is None:
+        return reply_text(event.reply_token, medication_pick.REPLIES["invalid"])
+    user = get_user(get_user_id(event))
+    status, parsed = medication_pick.claim(
+        get_db_connection, scan_id, user["id"] if user else None, choice)
+    app.logger.info("Medication pick scan=%s status=%s", scan_id, status)
+    if status != "claimed":
+        return reply_text(event.reply_token, medication_pick.REPLIES[status])
+    source = event.source
+    target = (getattr(source, "group_id", None) or getattr(source, "room_id", None)
+              or getattr(source, "user_id", None))
+    if not _rag_slots.acquire(blocking=False):
+        medication_pick.release(get_db_connection, scan_id)
+        return reply_text(event.reply_token, "目前分析工作較多，請稍後再點選一次。")
+
+    def run():
+        api_client = None
+        try:
+            parsed["display_text"] = parsed.get("ocr_display_text", parsed["display_text"])
+            result = enrich_medication_result(parsed, selected_drug_id=choice)
+            result["rag"]["picked_drug_id"] = choice
+            medication_pick.save(get_db_connection, scan_id, result)
+            text = "已依您選的藥品補充資料：\n\n" + result["display_text"]
+            api_client, messaging_api = get_messaging_api()
+            chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)]
+            for offset in range(0, len(chunks), 5):
+                messaging_api.push_message(PushMessageRequest(
+                    to=target, messages=[TextMessage(text=c) for c in chunks[offset:offset + 5]]))
+        except Exception:
+            app.logger.exception("Medication pick supplement failed")
+            try:
+                medication_pick.release(get_db_connection, scan_id)
+                if api_client is None:
+                    api_client, messaging_api = get_messaging_api()
+                messaging_api.push_message(PushMessageRequest(to=target, messages=[
+                    TextMessage(text="補充資料失敗，請稍後再點選一次。")]))
+            except Exception:
+                app.logger.exception("Medication pick failure notification failed")
+        finally:
+            try:
+                if api_client is not None:
+                    api_client.close()
+            finally:
+                _rag_slots.release()
+
+    try:
+        reply_text(event.reply_token, "已收到選擇，正在補充這款藥的仿單資料。")
+        threading.Thread(target=run, daemon=True, name="medication-pick").start()
+    except Exception:
+        _rag_slots.release()
+        medication_pick.release(get_db_connection, scan_id)
+        raise
+
+
 def start_medication_scan_reply(event, scan_id, image_path, heading, *, received_at=None):
     """Acknowledge before slow vision/RAG work; push all chunks including timing."""
     metrics = MedicationPerformance(received_at)
@@ -6156,6 +6214,15 @@ def start_medication_scan_reply(event, scan_id, image_path, heading, *, received
                         to=target,
                         messages=[TextMessage(text=chunk) for chunk in chunks[offset:offset + 5]],
                     ))
+            pick = medication_pick.choices(scan_id, result["rag"].get("identity_match") or {}) \
+                if result["rag"].get("status") == "ambiguous" else []
+            if pick:
+                # Not timed: reply_ms keeps measuring the result push only.
+                messaging_api.push_message(PushMessageRequest(to=target, messages=[
+                    make_quick_reply_message("請點選藥袋上的藥品：", [
+                        postback_item(label, data, display_text=shown) for label, data, shown in pick
+                    ])
+                ]))
             metrics.end("total")
             rag = result["rag"]
             if rag["status"] in ("summary_failed", "failed") or (
@@ -6764,6 +6831,8 @@ def handle_postback(event):
             return reply_med_reminder(event, command=reminder_commands[action], data=params)
         if action == "med_slot":
             return reply_med_reminder(event, data=params)
+        if action == medication_pick.ACTION:
+            return handle_medication_pick(event, params)
 
         if master_roles.handle_postback(event, action, params):
             return

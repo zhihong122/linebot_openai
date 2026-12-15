@@ -307,20 +307,34 @@ def search_drugs(question, top_k=None, use_vectors=True, *, drug_id=None):
         return [dict(_public_row(row), candidate_count=len(ids)) for row in cur.fetchall()]
 
 
-def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=False):
+def _selected_identity(cur, drug_id):
+    """Identity for a product the user picked from the stored candidate list."""
+    cur.execute("""SELECT id, source_id, license_number, name_zh, name_en
+                   FROM rag_drugs WHERE id=%s AND is_active""", (drug_id,))
+    row = cur.fetchone()
+    if not row:
+        return {"status": "not_found", "outcome": "refuse", "candidate_ids": [], "reason": "inactive"}
+    return dict(status="matched", outcome="user_pick", matched_fields=["user_selected"],
+                drug_id=row[0], source_id=row[1], license_number=row[2], name_zh=row[3], name_en=row[4])
+
+
+def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=False, selected_drug_id=None):
     """Resolve a photo against existing metadata BEFORE limiting evidence chunks.
 
     Read-only: no new columns, aliases, migrations, or embeddings are required.
     Inspect all active product identities so a chunk limit cannot conceal ambiguity.
     """
-    from medications.medication_identity import name_pattern, resolve_medication, ingredient_pattern, generic_match
+    from medications.medication_identity import name_pattern, resolve_medication
+    from medications.layered_identity import layered_match, recall_pattern
     top_k = max(1, min(int(top_k), 30))
     with connection() as conn, conn.cursor() as cur:
-        if precomputed:
+        if selected_drug_id is not None:
+            identity = _selected_identity(cur, selected_drug_id)
+        elif precomputed:
             from .ordered_identity import find_identity
             identity = find_identity(cur, observed)
         else:
-            pattern = ingredient_pattern(observed) if not observed.get('license_number') else None
+            pattern = recall_pattern(observed) if not observed.get('license_number') else None
             patterns = [name_pattern(observed.get(field)) for field in ('trade_name', 'name_zh')]
             patterns = [pattern for pattern in patterns if pattern]
             # Retain the existing product-name normalization for exact matching.
@@ -337,7 +351,7 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
             keys = ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en', 'ingredient', 'name_hit')
             candidates = [dict(zip(keys, row)) for row in cur.fetchall()]
             if pattern:
-                identity = generic_match(observed, candidates)
+                identity = layered_match(observed, candidates)
             else:
                 identity = resolve_medication(observed, candidates, allow_partial=True)
         if metrics is not None:

@@ -1,6 +1,7 @@
 """Verified identity matching shared by the medication-bag data paths."""
 import re
-from medications.medication_identity import ingredient_pattern, generic_match, bag_identity
+from medications.medication_identity import bag_identity
+from medications.layered_identity import layered_match, recall_pattern
 from decimal import Decimal
 
 from medications.medication_identity import _ingredient_tokens, clean, dosage_form, license_key, name_pattern, present
@@ -76,7 +77,7 @@ def find_identity(cur, observed):
     observed = bag_identity(observed)
     if observed.get("conflicting_fields"):
         return {"status": "not_found", "candidate_ids": []}
-    pattern = ingredient_pattern(observed)
+    pattern = recall_pattern(observed)
     patterns = tuple(name_pattern(identity_key(observed.get(key))) for key in ("trade_name", "name_zh"))
     cur.execute(
         """
@@ -116,7 +117,7 @@ def find_identity(cur, observed):
     if pattern and not observed.get("license_number") and ";" not in clean(observed.get("strength")):
         keys = ("drug_id", "source_id", "license_number", "name_zh", "name_en",
                 "manufacturer", "strength", "dosage_form", "package_size", "ingredient", "aliases")
-        return generic_match(observed, (dict(zip(keys, row)) for row in rows))
+        return layered_match(observed, [dict(zip(keys, row)) for row in rows])
     return rank_candidates(observed, rows)
 
 

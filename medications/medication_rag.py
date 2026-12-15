@@ -167,9 +167,30 @@ def _fill_precomputed(missing, summary, metadata):
     return "RAG 補充：\n" + "\n\n".join(sections)
 
 
-def enrich_medication_result(result, *, metrics=None):
-    """Preserve OCR text; append verified supplementary fields and a real duration."""
-    original = result["display_text"].rstrip()
+def candidate_label(candidate):
+    return (candidate.get("name_zh") or candidate.get("name_en") or "").strip()
+
+
+def ambiguous_section(identity):
+    """Numbered candidates; the LINE quick reply carries the same order."""
+    lines = [f"{i}. {candidate_label(c)}" for i, c in enumerate(identity.get("candidates", []), 1)]
+    more = identity.get("total_candidates", 0) - len(lines)
+    if identity.get("reason") == "multiple_products":
+        head = "RAG 補充：有多款藥品的成分、含量、劑型都符合，請點選藥袋上的那一款："
+    else:
+        head = "RAG 補充：資料庫只找到下面這款，但藥袋上的品名或含量無法確認是同一款，請點選確認："
+    tail = f"\n（另有 {more} 款未列出，請找藥師確認。）" if more > 0 else ""
+    return head + "\n" + "\n".join(lines) + tail + "\n都不是的話，請攜帶藥袋詢問藥師。"
+
+
+def enrich_medication_result(result, *, metrics=None, selected_drug_id=None):
+    """Preserve OCR text; append verified supplementary fields and a real duration.
+
+    selected_drug_id: a product the user picked from this scan's stored candidates.
+    The caller must check it against result["rag"]["identity_match"]["candidate_ids"].
+    """
+    result.setdefault("ocr_display_text", result["display_text"])
+    original = result["ocr_display_text"].rstrip()
     started = time.perf_counter()
     use_precomputed = precomputed_enabled()
     metadata = {"status": "skipped", "sources": [],
@@ -200,12 +221,15 @@ def enrich_medication_result(result, *, metrics=None):
                     metrics.data["summary_used"] = False
                 observed = extract_identity(name)
                 stage = "資料庫檢索"
-                lookup = search_medication_sources(observed, top_k=30, metrics=metrics, precomputed=use_precomputed)
+                lookup = search_medication_sources(observed, top_k=30, metrics=metrics, precomputed=use_precomputed,
+                                                   selected_drug_id=selected_drug_id)
                 sources = lookup["sources"]
                 metadata["identity_match"] = lookup["identity_match"]
                 if lookup["identity_match"]["status"] == "ambiguous":
                     metadata["status"] = "ambiguous"
-                    section = "RAG 補充：多筆藥品符合，無法唯一確認，未補充資料。"
+                    section = (ambiguous_section(lookup["identity_match"])
+                               if lookup["identity_match"].get("candidates")
+                               else "RAG 補充：多筆藥品符合，無法唯一確認，未補充資料。")
                 elif use_precomputed and lookup["identity_match"]["status"] == "matched":
                     section = _fill_precomputed(missing, lookup["summary"], metadata)
                     if metrics is not None and metadata["supplemented_fields"]:
@@ -222,7 +246,7 @@ def enrich_medication_result(result, *, metrics=None):
                     else:
                         metadata["status"] = "not_found"
                         section = ("RAG 補充：未能確認藥品身分。資料庫可能缺這款藥，"
-                                   "也可能是藥名、含量或劑型與辨識結果不符。未補充警語。")
+                                   "也可能是藥名、含量或劑型與辨識結果不符。未補充警語。請攜帶藥袋詢問藥師。")
                 else:
                     stage = "來源欄位對應"
                     entries = []
