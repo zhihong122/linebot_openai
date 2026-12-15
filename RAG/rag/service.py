@@ -494,6 +494,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         )
         model_question = f'本輪問題：{question}\n歷史脈絡（非證據）：\n{memory}'
     inference_started = time.perf_counter()
+    timed_out = False
     try:
         client = chat_client()
         request = dict(
@@ -510,7 +511,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         answer = ''
         choice = None
         for attempt in range(2):
-            remaining_time = min(config.CHAT_TIMEOUT, 30) - (time.perf_counter() - inference_started)
+            remaining_time = config.CHAT_TIMEOUT - (time.perf_counter() - inference_started)
             if remaining_time < 0.5:
                 break
             try:
@@ -532,6 +533,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                 getattr(choice, 'finish_reason', None),
             )
     except Exception as exc:
+        timed_out = isinstance(exc, TimeoutError) or type(exc).__name__ == 'APITimeoutError'
         logging.getLogger(__name__).warning('Drug RAG answer generation failed (%s, status=%s)',
                                             type(exc).__name__, getattr(exc, 'status_code', None))
         answer = ''
@@ -543,6 +545,15 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         return dict(_timed_answer(answer, sources, started), memory=metadata,
                     unresolved=metadata.get("unresolved", False),
                     retrieval_ms=retrieval_ms, llm_inference_ms=inference_ms)
+    def fallback(text, rows, start):
+        notice = 'AI 回答逾時' if timed_out else 'AI 未能產生回答'
+        if rows:
+            notice += '，以下為系統擷取的仿單資料'
+        result = _timed_answer(f'{notice}。\n\n{text}', rows, start)
+        result.update(answer_mode='excerpt' if rows else 'unavailable', unresolved=True,
+                      retrieval_ms=retrieval_ms, llm_inference_ms=inference_ms)
+        return result
+
     if surgery and len(resolved_ids) <= 1:
         for row in sources:
             if row['section'] not in SURGERY_SECTIONS:
@@ -556,7 +567,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                 if SPECIFIC_SURGERY.search(excerpt)
                 else '這是仿單寫的手術警語。請用出院摘要上的手術名稱，向手術醫師或藥師確認是否適用。'
             )
-            return _timed_answer(f'和手術有關的警語 [1]\n{excerpt}\n\n{scope}', [row], started)
+            return fallback(f'和手術有關的警語 [1]\n{excerpt}\n\n{scope}', [row], started)
     if general:
         for row in sources:
             if row['section'] not in INTERACTION_SECTIONS:
@@ -566,16 +577,14 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                 if GLUCOSE_DRUG.search(current) and not re.search(GLUCOSE_TERMS, item):
                     continue
                 if item.endswith('。') and len(item) <= 280 and not re.search('停藥|改劑量', item):
-                    return dict(_timed_answer(
+                    return fallback(
                         f'目前選定藥品的交互作用仿單節錄 [1]\n{item}\n\n'
                         '尚無法判定能否併用，請補充另一款藥的完整名稱與規格，並向藥師核對。',
-                        [row], started), unresolved=True)
-        return dict(_timed_answer('本輪未能確認相關交互作用。請提供另一款藥的完整名稱與規格，並向藥師核對。',
-                                  [], started), unresolved=True)
+                        [row], started)
+        return fallback('本輪未能確認相關交互作用。請提供另一款藥的完整名稱與規格，並向藥師核對。',
+                                  [], started)
     if not surgery and len(resolved_ids) <= 1 and not FOOD_QUESTION.search(current) and not INTERACTION.search(current):
         excerpt = symptom_excerpt(sources, symptom_topics(current))
         if excerpt:
-            return dict(_timed_answer(*excerpt, started), unresolved=True,
-                        retrieval_ms=retrieval_ms, llm_inference_ms=inference_ms)
-    return dict(_timed_answer('已找到仿單，但暫時無法可靠回答這個問題。請向醫師或藥師核對。', [], started),
-                unresolved=True, retrieval_ms=retrieval_ms, llm_inference_ms=inference_ms)
+            return fallback(*excerpt, started)
+    return fallback('已找到仿單，但暫時無法可靠回答這個問題。請向醫師或藥師核對。', [], started)
