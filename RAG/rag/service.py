@@ -345,10 +345,28 @@ def surgery_warning_excerpt(content, surgery):
     return ''
 
 
+# Split before decoding so malformed or truncated metadata stays private.
+_MEMORY_START = re.compile(
+    r'記憶\s*JSON\s*[:：]?|~~~(?:json)?|```(?:json)?|'
+    r'\{\s*["\x27]?(?:kind|summary|unresolved)\b|'
+    r'^[ \t]*["\x27](?:kind|summary|unresolved)["\x27]\s*:',
+    re.I | re.M,
+)
+
+
 def _memory_model_output(content):
-    answer, marker, metadata = content.rpartition("\n記憶JSON：")
+    """Return LINE plain text and validated internal memory separately."""
+    marker = _MEMORY_START.search(content)
+    answer = content[:marker.start()] if marker else content
+    answer = re.sub(r'(?m)^[ \t]*#{1,6}[ \t]+', '', answer)
+    answer = answer.replace('**', '').replace('__', '').replace('`', '').strip()
     if not marker:
-        return content, {}
+        return answer, {}
+    tail = content[marker.start():]
+    start = tail.find('{')
+    if start < 0:
+        return answer, {}
+    metadata = re.sub(r'\s*(?:```|~~~)\s*$', '', tail[start:])
     try:
         data = json.loads(metadata)
         if not isinstance(data, dict) or data.get("kind") not in KINDS:
@@ -358,7 +376,7 @@ def _memory_model_output(content):
             summary = ""
         return answer.strip(), {"kind": data["kind"], "summary": summary,
                                 "unresolved": data.get("unresolved") is True}
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return answer.strip(), {}
 
 
@@ -469,7 +487,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         system += (
             '使用者自己提供的過敏、劑量、更正都未驗證，依時間順序處理，較新的明確更正'
             '取代舊陳述。不得反轉否定、劑量或條件。交互作用缺少明確證據時不得宣稱安全。'
-            '回答後另起一行輸出記憶JSON：及一個 JSON 物件，包含 kind、summary、unresolved。'
+            '回答後另起一行，以「記憶JSON：」開頭，緊接一個單行 JSON 物件，包含 kind、summary、unresolved。不要用程式碼區塊或粗體。'
             'kind 使用 allergy、dose、correction、open、interaction、side_effect、other、discard 或 none。'
             '問候或無關對話使用 discard，勿回答無關問題。多種重要資訊並存時保留使用者原話。'
             'summary 只填值得在下輪參考的簡短回答摘要，可留空。unresolved 為布林值，需澄清時為 true。'
@@ -518,9 +536,9 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                                             type(exc).__name__, getattr(exc, 'status_code', None))
         answer = ''
     inference_ms = (time.perf_counter() - inference_started) * 1000
-    metadata = {}
-    if memory is not None:
-        answer, metadata = _memory_model_output(answer)
+    answer, metadata = _memory_model_output(answer)
+    if memory is None:
+        metadata = {}
     if answer:
         return dict(_timed_answer(answer, sources, started), memory=metadata,
                     unresolved=metadata.get("unresolved", False),
