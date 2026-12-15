@@ -218,7 +218,7 @@ MENU_DEFINITIONS = {
             "name": "長者服藥管理",
             "chatBarText": "服藥管理",
             "areas": medication_grid([
-                ("服藥時間", "elder_today_all"),
+                ("服藥時間", "med_times"),
                 ("開啟提醒", "med_enable"),
                 ("關閉提醒", "med_disable"),
                 ("停用藥物", "elder_medicine_stop"),

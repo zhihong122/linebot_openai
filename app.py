@@ -1741,10 +1741,10 @@ def handle_elder_medication_postback(event, action, params):
         return True
 
     if action == "elder_today_all":
-        reply_text(
-            event.reply_token,
+        reply_message(event.reply_token, make_quick_reply_message(
             elder_medication_list_text(patient, meal_slot=None),
-        )
+            [postback_item("服藥時間", "action=med_times")],
+        ))
         return True
 
     if action in ELDER_TAKEN_ACTION_MEALS:
@@ -3210,8 +3210,6 @@ def create_group_quick_menu(role, page=None):
 def reply_med_reminder(event, command=None, data=None):
     if getattr(event.source, "type", None) != "user":
         return reply_text(event.reply_token, "請在 Bot 私人聊天室操作服藥提醒。")
-    if os.getenv("MED_REMINDERS_ENABLED") != "true":
-        return reply_text(event.reply_token, "服藥提醒服務尚未啟用。")
     try:
         text, buttons = reminders.handle(get_db_connection, get_user_id(event), command, data)
     except Exception as error:
@@ -6353,7 +6351,9 @@ def handle_text_message(event):
 
         user_text = (event.message.text or "").strip()
 
-        if user_text in reminders.COMMANDS:
+        user_text = {"開啟提醒": "開啟服藥提醒", "關閉提醒": "確認關閉",
+                     "服藥管理": "服藥時間"}.get(user_text, user_text)
+        if user_text in reminders.COMMANDS or user_text == "確認關閉":
             return reply_med_reminder(event, command=user_text)
 
         if user_text in {"連結 Google Health", "健康連結狀態", "同步健康步數", "解除 Google Health"}:
@@ -6749,6 +6749,7 @@ def handle_postback(event):
         )[0]
 
         reminder_commands = {
+            "med_times": "服藥時間",
             "med_enable": "開啟服藥提醒", "med_disable": "確認關閉",
             "med_disable_yes": "關閉服藥提醒", "med_status": "服藥提醒狀態",
             "med_contacts": "通知對象", "med_contacts_off": "關閉未回報通知",
