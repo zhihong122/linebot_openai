@@ -48,6 +48,17 @@ def chat_client():
         max_retries=1,
     )
 
+GENERAL_COMBINATION = re.compile(r'其他藥|其它藥|別的藥|別種藥|其他的藥|哪些藥|什麼藥')
+GLUCOSE_DRUG = re.compile(r'降血糖|降糖藥|糖尿病藥|抗糖尿病|血糖藥')
+GLUCOSE_TERMS = '降血糖|低血糖|高血糖|糖尿病|降糖藥|血糖值|血糖濃度'
+INTERACTION_SECTIONS = ['藥物交互作用', '交互作用']
+
+
+def overview(current):
+    return bool(GLUCOSE_DRUG.search(current) or (
+        GENERAL_COMBINATION.search(current) and INTERACTION.search(current)))
+
+
 FOOD_SECTION = '食物／酒精注意'
 FOOD_QUESTION = re.compile(r'食物|飲食|飲品|飲料|酒精|喝酒|酒類|葡萄柚|飯前|飯後|不能吃什[麼麽]|不可以吃什[麼麽]|忌口')
 
@@ -118,7 +129,7 @@ def surgery_query(question):
     current = current_question(question)
     if SURGERY_EVIDENCE.search(current):
         return current
-    if symptom_topics(current) or not SURGERY_FOLLOW_UP.search(current) or FOOD_QUESTION.search(current) or OTHER_TOPIC.search(current):
+    if overview(current) or symptom_topics(current) or not SURGERY_FOLLOW_UP.search(current) or FOOD_QUESTION.search(current) or OTHER_TOPIC.search(current):
         return ''
     earlier = re.findall(r'^前次問題：([^\n]*)', question, re.M)
     previous_surgery = next((item for item in reversed(earlier) if SURGERY_EVIDENCE.search(item)), '')
@@ -131,6 +142,8 @@ def wanted_sections(question):
         return SURGERY_SECTIONS
     if FOOD_QUESTION.search(current):
         return [FOOD_SECTION, '警語／注意事項', '藥物交互作用', '用法用量']
+    if overview(current):
+        return INTERACTION_SECTIONS
     topics = symptom_topics(current)
     if topics:
         return list(dict.fromkeys(sec for _, sections in topics for sec in sections))
@@ -146,6 +159,10 @@ def retrieval_question(question):
         return surgery + ' 手術 術後 仿單警語 禁忌'
     if FOOD_QUESTION.search(current):
         return current + ' 食物 飲食 酒精 飲酒 隨餐 用餐 空腹'
+    if GLUCOSE_DRUG.search(current):
+        return current + ' 藥物交互作用 ' + GLUCOSE_TERMS.replace('|', ' ')
+    if overview(current):
+        return current + ' 藥物交互作用 併用'
     topics = symptom_topics(current)
     if topics:
         return current + ' ' + ' '.join(terms.replace('|', ' ') for terms, _ in topics)
@@ -198,6 +215,8 @@ def search_drugs(question, top_k=None, use_vectors=True, *, drug_id=None):
         evidence_pattern = SURGERY_EVIDENCE_SQL
     elif FOOD_QUESTION.search(current):
         evidence_pattern = '食物|飲食|酒精|飲酒|隨餐|用餐|空腹|葡萄柚'
+    elif GLUCOSE_DRUG.search(current):
+        evidence_pattern = GLUCOSE_TERMS
     elif symptom_topics(current):
         evidence_pattern = '|'.join(terms for terms, _ in symptom_topics(current))
     brand, strength = drug_name_hints(question)
@@ -373,7 +392,8 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                         unresolved=True)
         if sorted(drug_ids) != resolved_ids:
             memory = ""
-    elif memory is not None and INTERACTION.search(current) and len(resolved_ids) < 2:
+    elif memory is not None and INTERACTION.search(current) and len(resolved_ids) < 2 and not (
+            len(resolved_ids) == 1 and overview(current)):
         return dict(_timed_answer('請用「藥品完整名稱＋藥品完整名稱：交互作用問題」列出要確認的藥品。', [], started),
                     unresolved=True)
     elif resolved_ids and memory is not None:
@@ -438,6 +458,10 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         '依據不足就說清楚缺什麼，不宣稱安全，不提供個人化處方、停藥或改劑量指示。'
         '用繁體中文純文字，不使用 Markdown，盡量在 200 字內。'
     )
+    general = overview(current) and len(resolved_ids) == 1 and not surgery
+    if general:
+        system += ('僅查到目前選定藥品。依交互作用章節摘要與問題直接相關的注意事項並附編號。'
+                   '若只提供藥物類別，不可推定具體品項或判定能否併用。請補充另一款藥的名稱與規格。')
     if symptom_topics(current) and not surgery:
         system += '本輪症狀是新主題，請勿沿用前輪手術情境。區分仿單所列副作用與禁忌條件，不可推斷診斷或嚴重程度。'
     model_question = question
@@ -454,7 +478,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
     inference_started = time.perf_counter()
     try:
         client = chat_client()
-        response = client.with_options(timeout=min(config.CHAT_TIMEOUT, 30), max_retries=0).chat.completions.create(
+        request = dict(
             model=config.CHAT_MODEL,
             messages=[
                 {'role': 'system', 'content': system},
@@ -464,8 +488,26 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
             reasoning_effort="low",
             max_tokens=2048,
         )
-        choice = response.choices[0] if response.choices else None
-        answer = (choice.message.content or '').strip() if choice else ''
+        # One compatibility retry within the original time budget. Never switch providers.
+        answer = ''
+        choice = None
+        for attempt in range(2):
+            remaining_time = min(config.CHAT_TIMEOUT, 30) - (time.perf_counter() - inference_started)
+            if remaining_time < 0.5:
+                break
+            try:
+                response = client.with_options(timeout=remaining_time, max_retries=0).chat.completions.create(**request)
+                choice = response.choices[0] if response.choices else None
+                answer = (choice.message.content or '').strip() if choice else ''
+                if answer or getattr(choice, 'finish_reason', None) == 'content_filter' or getattr(
+                        getattr(choice, 'message', None), 'refusal', None):
+                    break
+            except Exception as exc:
+                if attempt or getattr(exc, 'status_code', None) not in (400, 422) or not any(
+                        key in str(exc) for key in ('temperature', 'reasoning_effort', 'max_tokens')):
+                    raise
+            request = {k: v for k, v in request.items() if k in ('model', 'messages')}
+            request['max_completion_tokens'] = 3072
         if not answer:
             logging.getLogger(__name__).warning(
                 'Drug RAG model returned no answer (finish_reason=%s)',
@@ -497,6 +539,21 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                 else '這是仿單寫的手術警語。請用出院摘要上的手術名稱，向手術醫師或藥師確認是否適用。'
             )
             return _timed_answer(f'和手術有關的警語 [1]\n{excerpt}\n\n{scope}', [row], started)
+    if general:
+        for row in sources:
+            if row['section'] not in INTERACTION_SECTIONS:
+                continue
+            for item in re.split(r'[●•▪■◆]', leaflet_content(row)):
+                item = item.strip()
+                if GLUCOSE_DRUG.search(current) and not re.search(GLUCOSE_TERMS, item):
+                    continue
+                if item.endswith('。') and len(item) <= 280 and not re.search('停藥|改劑量', item):
+                    return dict(_timed_answer(
+                        f'目前選定藥品的交互作用仿單節錄 [1]\n{item}\n\n'
+                        '尚無法判定能否併用，請補充另一款藥的完整名稱與規格，並向藥師核對。',
+                        [row], started), unresolved=True)
+        return dict(_timed_answer('本輪未能確認相關交互作用。請提供另一款藥的完整名稱與規格，並向藥師核對。',
+                                  [], started), unresolved=True)
     if not surgery and len(resolved_ids) <= 1 and not FOOD_QUESTION.search(current) and not INTERACTION.search(current):
         excerpt = symptom_excerpt(sources, symptom_topics(current))
         if excerpt:
