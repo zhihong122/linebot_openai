@@ -1916,8 +1916,17 @@ def _elder_rag_medication_display(medication, identities):
     identity = identities.get(str(medication["id"]), {})
     for value in (medication.get("generic_name"), identity.get("ingredient")):
         if value and value.strip() and value.strip() not in {"未標示", "未提供", "無法確認"}:
-            return value.strip()
+            return _active_ingredient_label(value.strip())
     return _elder_medication_display(medication, identities)
+
+
+def _active_ingredient_label(text):
+    """「每錠 Aceclofenac 100mg。賦形劑：…」→「Aceclofenac 100mg」."""
+    from medications.layered_identity import _PER_UNIT, _active_text
+    active = _active_text(text)
+    clause = re.split(r"[。\n]", active.strip())[0]
+    clause = _PER_UNIT.split(clause, 1)[-1].strip(" ：:")
+    return clause or text
 
 
 def reply_elder_rag_medication_picker(event, patient, page=1):
@@ -6000,8 +6009,11 @@ def query_drug_rag(question, *, drug_id=None, drug_ids=(), memory=None, required
         references = _rag_cited_references(answer, sources)
         if references:
             answer += "\n\n資料來源：\n" + "\n".join(references)
-        if sources and result.get("answer_mode") == "excerpt":
+        mode = result.get("answer_mode")
+        if sources and mode == "excerpt":
             answer += "\n\n⚠️ 仿單節錄可能不完整，請向醫師或藥師核對，勿自行停藥或調整劑量。"
+        elif mode in ("not_in_leaflet", "unavailable"):
+            pass  # system text, not a model answer
         elif sources:
             answer += ("\n\n⚠️ 本回答由 AI 根據藥品資料庫產生，可能有誤，"
                        "不能取代專業醫療建議。請勿自行停藥或調整劑量。")

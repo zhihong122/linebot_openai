@@ -29,7 +29,7 @@ medications/
   prescription_import.py    處方匯入
   reminders.py / .sql       服藥提醒
 RAG/
-  rag/service.py            仿單問答：問題路由、檢索、生成、失敗時的節錄備援
+  rag/service.py            仿單問答：整份仿單取用、超長時的相關段落挑選、生成、失敗時的原文節錄
   rag/memory.py             問答的短期選擇性記憶
   rag/ordered_identity.py   V2（預先審核摘要）路徑的藥品身分查詢
   rag/config.py             RAG 設定與環境變數
@@ -66,10 +66,14 @@ tests/                      unittest，依功能分資料夾
 
 ### 仿單問答
 
-- 入口與記憶規則見 [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)。每輪都重新檢索已確認藥品的仿單，前一輪的回答不當作證據。
-- `service.py` 依問題類型決定優先檢索的章節。手術題和飲食飲酒題會接上前一輪：例如上一輪問「可以喝酒嗎？」，這一輪只說「喝兩杯」，仍當作飲酒題。
-- 仿單沒寫到的內容回答「仿單未提及」。飲酒題如果整份仿單都沒有提到酒，系統直接回「仿單未提及飲酒」，不呼叫模型。
-- 模型逾時或沒有產生回答時，改為引用仿單相關原文，並註明是系統擷取。
+- 入口與記憶規則見 [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)。每輪都重新讀取已確認藥品的仿單，前一輪的回答不當作證據。
+- **先確認藥品，再交整份仿單給模型。** 不用關鍵字猜問題類型或挑章節。模型收到該藥所有章節（依「適應症、用法用量、禁忌、警語、交互作用、食物酒精、副作用、成分」排序）和對話前文，自己判斷本輪是新問題還是補充，例如只說「喝兩杯」「最近開刀」也能接上。
+- 整份仿單超過證據上限（`RAG_QA_EVIDENCE_CHARS`，預設 3000 字）時，用本輪與前兩輪問題的字詞重疊挑段落，權重是仿單內的逆文件頻率，並告訴模型拿到的只是部分段落。
+- 拿到完整仿單時，仿單沒寫的內容回答「仿單未提及」；只拿到部分段落時，回答「提供的仿單段落未提及」。
+- 唯一保留的確定性捷徑：本輪問題明寫「酒」、整份仿單都沒有「酒」字時，直接回「仿單未提及飲酒」，不呼叫模型。
+- 只問一款藥能否和別的藥併用時，模型只說這款藥的仿單寫了什麼，不判定能否併用。要比對多款藥，用「完整品名 A＋完整品名 B：問題」，每款藥各自核對身分。
+- 模型逾時或沒有產生回答時，改為引用與問題最相關的仿單原句（至少兩個有意義的字對上），並註明是系統擷取；找不到相關句子就直接說無法回答，不宣稱「未提及」。
+- 模型因 token 用盡而中斷時，以兩倍的 `RAG_CHAT_MAX_TOKENS`（預設 1024）重試一次。
 
 ## 環境變數
 
@@ -78,8 +82,8 @@ tests/                      unittest，依功能分資料夾
 - LINE：`CHANNEL_ACCESS_TOKEN`、`CHANNEL_SECRET`
 - 資料庫：`DATABASE_URL`、`RAG_DATABASE_URL`
 - OpenAI：`OPENAI_API_KEY`、`MEDICATION_VISION_MODEL`
-- 問答模型：`RAG_CHAT_BASE_URL`、`RAG_CHAT_API_KEY`、`RAG_CHAT_MODEL`、`RAG_CHAT_TIMEOUT`、`CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET`
-- RAG 開關與參數：`RAG_ENABLED`、`RAG_MEDICATION_ENABLED`、`RAG_MEDICATION_PRECOMPUTED`、`RAG_TOP_K`、`RAG_MAX_EVIDENCE_CHARS`、`RAG_ENABLE_EMBEDDINGS`、`RAG_EMBEDDING_MODEL`、`RAG_EMBEDDING_DIM`、`RAG_SHOW_TIMING`、`RAG_PERFORMANCE_DB_ENABLED`
+- 問答模型：`RAG_CHAT_BASE_URL`、`RAG_CHAT_API_KEY`、`RAG_CHAT_MODEL`、`RAG_CHAT_TIMEOUT`、`RAG_CHAT_MAX_TOKENS`、`CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET`
+- RAG 開關與參數：`RAG_ENABLED`、`RAG_MEDICATION_ENABLED`、`RAG_MEDICATION_PRECOMPUTED`、`RAG_QA_EVIDENCE_CHARS`、`RAG_TOP_K`、`RAG_MAX_EVIDENCE_CHARS`、`RAG_ENABLE_EMBEDDINGS`、`RAG_EMBEDDING_MODEL`、`RAG_EMBEDDING_DIM`、`RAG_SHOW_TIMING`、`RAG_PERFORMANCE_DB_ENABLED`
 - 其他功能：`MED_REMINDERS_ENABLED`、`MASTER_ROLE_SWITCH_ENABLED`、`MASTER_LINE_USER_IDS`、`GOOGLE_HEALTH_*`
 
 ## 測試
@@ -119,7 +123,7 @@ python -m RAG.eval_identity_selfmatch
 
 ## 待辦與未驗證事項
 
-- 問題路由仍有一部分靠正則。方向是用模型把當輪問題加上前文改寫成獨立問題並判斷主題，但會多一次模型呼叫，要先量自架模型的實際推論延遲。
+- 自架模型的實際推論延遲尚未系統性量測（目前觀察約 30–45 秒）。
 - 成分別名表目前只有少數內建項目（APAP、paracetamol → acetaminophen）。中文成分名還對不到英文成分欄；預計從政府資料的中英文品名與成分欄自動建表。
 - 看護介面的候選點選提示目前只有中文。
 - 線上仿單資料庫中，各藥品「食物／酒精注意」欄位的完整度尚未逐筆檢查；倉庫內 CSV 約 47% 是空的或佔位文字。
