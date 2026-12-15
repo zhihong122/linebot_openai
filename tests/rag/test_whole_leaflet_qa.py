@@ -77,6 +77,51 @@ class Evidence(unittest.TestCase):
         self.assertIn('CABG', create.call_args.kwargs['messages'][1]['content'])
 
 
+class ServerEfficiency(unittest.TestCase):
+    def test_leaflet_comes_before_the_question_for_prompt_caching(self):
+        _, create = ask('副作用有哪些', stream('回答 [1]'), memory='前次問題：腎不好')
+        user = create.call_args.kwargs['messages'][1]['content']
+        self.assertTrue(user.startswith('本輪可用仿單證據'))
+        self.assertLess(user.index('｜副作用'), user.index('副作用有哪些'))
+
+    def test_keep_alive_ping_targets_native_api(self):
+        import threading
+        from RAG.rag import config
+        calls = []
+
+        class Now:
+            def __init__(self, target, **kw):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        with patch.object(config, 'CHAT_BASE_URL', 'https://llm.example.test/v1'), \
+                patch.object(config, 'CHAT_KEEP_ALIVE', '24h'), \
+                patch.object(threading, 'Thread', Now), \
+                patch('requests.post', side_effect=lambda url, **kw: calls.append((url, kw['json']))):
+            service.keep_model_loaded()
+        self.assertEqual(calls, [('https://llm.example.test/api/generate',
+                                  {'model': config.CHAT_MODEL, 'keep_alive': '24h'})])
+
+    def test_evidence_fits_the_context_window(self):
+        from RAG.rag import config
+        with patch.object(config, 'CHAT_CONTEXT_TOKENS', 4096):
+            small = service.evidence_budget('問題', '')
+            tight = service.evidence_budget('問題', '記' * 3000)
+        with patch.object(config, 'CHAT_CONTEXT_TOKENS', 16384):
+            large = service.evidence_budget('問題', '記' * 3000)
+        self.assertLess(small, 1500)
+        self.assertEqual(tight, 600)
+        self.assertEqual(large, service.EVIDENCE_BUDGET)
+
+    def test_keep_alive_can_be_disabled_and_never_raises(self):
+        from RAG.rag import config
+        with patch.object(config, 'CHAT_KEEP_ALIVE', ''), patch('requests.post') as post:
+            service.keep_model_loaded()
+        post.assert_not_called()
+
+
 class NotInLeaflet(unittest.TestCase):
     def test_explicit_alcohol_with_no_mention_skips_model(self):
         result, create = ask('能不能喝酒呢？', stream('不應呼叫'))

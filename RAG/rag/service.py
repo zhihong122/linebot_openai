@@ -25,7 +25,7 @@ from . import config
 # Reading order for the model and for excerpts; unknown sections go last.
 SECTION_ORDER = ('適應症', '用法用量', '禁忌', '警語／注意事項', '藥物交互作用',
                  '食物／酒精注意', '副作用', '不良反應', '成分', '完整仿單')
-EVIDENCE_BUDGET = min(config.MAX_EVIDENCE_CHARS, int(os.getenv('RAG_QA_EVIDENCE_CHARS', '3000')))
+EVIDENCE_BUDGET = min(config.MAX_EVIDENCE_CHARS, int(os.getenv('RAG_QA_EVIDENCE_CHARS', '6000')))
 EXCERPT_MIN_SCORE = 0.12
 
 
@@ -35,6 +35,38 @@ def openai_client():
         return None
     from openai import OpenAI
     return OpenAI(api_key=os.environ['OPENAI_API_KEY'], timeout=35)
+
+
+def _access_headers():
+    if config.CF_ACCESS_CLIENT_ID and config.CF_ACCESS_CLIENT_SECRET:
+        return {'CF-Access-Client-Id': config.CF_ACCESS_CLIENT_ID,
+                'CF-Access-Client-Secret': config.CF_ACCESS_CLIENT_SECRET}
+    return {}
+
+
+def keep_model_loaded():
+    """Ask an Ollama server to keep the chat model in memory (avoids a ~30 s reload).
+
+    Each OpenAI-compatible request resets Ollama's unload timer to its default
+    (5 minutes); this native call extends it. Runs in a daemon thread and never
+    raises: a server that is not Ollama, or a tunnel that does not expose /api,
+    just ignores it.
+    """
+    if not config.CHAT_KEEP_ALIVE:
+        return
+
+    def ping():
+        try:
+            import requests
+            root = re.sub(r'/v1/?$', '', config.CHAT_BASE_URL)
+            requests.post(f'{root}/api/generate', json={'model': config.CHAT_MODEL,
+                                                         'keep_alive': config.CHAT_KEEP_ALIVE},
+                          headers=_access_headers(), timeout=10)
+        except Exception as exc:
+            logging.getLogger(__name__).debug('keep_alive ping failed: %s', type(exc).__name__)
+
+    import threading
+    threading.Thread(target=ping, daemon=True, name='rag-keep-alive').start()
 
 
 def chat_client():
@@ -308,6 +340,22 @@ def search_drugs(question, top_k=None, use_vectors=False, *, drug_id=None):
     return rows
 
 
+def evidence_budget(question, memory):
+    """Characters of leaflet that fit in the model's context with everything else.
+
+    Chinese text is about one token per character, so characters are used as a
+    conservative token estimate. Reserved: instructions, the question and
+    history, two answer budgets (a length retry doubles it) and template overhead.
+    """
+    fixed = len(SYSTEM_PROMPT) + len(COMPLETE_NOTE) + len(MEMORY_PROMPT) + 300
+    conversation = len(question or '') + len(memory or '')
+    room = config.CHAT_CONTEXT_TOKENS - fixed - conversation - 2 * config.CHAT_MAX_TOKENS
+    if room < EVIDENCE_BUDGET:
+        logging.getLogger(__name__).info('Evidence limited to %s characters by a %s-token context',
+                                         max(room, 600), config.CHAT_CONTEXT_TOKENS)
+    return max(600, min(EVIDENCE_BUDGET, room))
+
+
 def select_evidence(rows, query, budget):
     """All usable chunks if they fit; otherwise the most relevant ones, re-ordered.
 
@@ -441,7 +489,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         return dict(_timed_answer('目前知識庫沒有找到足夠的藥品資料，請提供藥品完整名稱或許可證字號。', [], started),
                     unresolved=True)
 
-    budget = EVIDENCE_BUDGET // len(leaflets)
+    budget = evidence_budget(question, memory) // len(leaflets)
     sources, evidence_parts, complete = [], [], True
     for rows in leaflets:
         chosen, whole = select_evidence(rows, topic, budget)
@@ -483,7 +531,9 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
             model=config.CHAT_MODEL,
             messages=[
                 {'role': 'system', 'content': system},
-                {'role': 'user', 'content': f'對話與本輪問題：\n{model_question}\n\n本輪可用仿單證據：\n{evidence}'},
+                # Leaflet before the conversation: follow-ups on the same drug share this
+                # prefix, so the server's prompt cache skips re-reading the leaflet.
+                {'role': 'user', 'content': f'本輪可用仿單證據：\n{evidence}\n\n對話與本輪問題：\n{model_question}'},
             ],
             temperature=0.2,
             reasoning_effort="low",
@@ -551,6 +601,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
             type(exc).__name__, getattr(exc, 'status_code', None), len(evidence), str(exc))
         answer = ''
     inference_ms = (time.perf_counter() - inference_started) * 1000
+    keep_model_loaded()
     answer, metadata = _memory_model_output(answer)
     if memory is None:
         metadata = {}
