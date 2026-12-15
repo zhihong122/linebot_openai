@@ -73,6 +73,43 @@ NO_EVIDENCE = {
 }
 
 
+# Colloquial symptoms are retrieval hints, never diagnoses.
+TOPICS = (
+    (r'消化|胃不好|胃不太好|胃痛|腸胃|胃腸|胃不舒服|胃脹',
+     '消化不良|胃腸|腸胃|消化性潰瘍|胃炎|胃痛',
+     ('副作用', '不良反應', '禁忌', '警語／注意事項')),
+    (r'腎不好|腎不太好|腎功能|腎臟|腎病|洗腎',
+     '腎功能|腎臟功能|腎損傷|腎衰竭|腎病|透析',
+     ('禁忌', '警語／注意事項', '用法用量', '副作用')),
+)
+
+
+def symptom_topics(current):
+    return [(terms, sections) for pattern, terms, sections in TOPICS if re.search(pattern, current)]
+
+
+def symptom_excerpt(sources, topics):
+    """Quote complete evidence only, without reclassifying a user's symptoms."""
+    if len(topics) != 1 or len({r['drug_id'] for r in sources}) != 1:
+        return None
+    terms, sections = topics[0]
+    if any(r.get('candidate_count') != 1 for r in sources):
+        return None
+    for section in sections:
+        for row in sources:
+            if row['section'] != section:
+                continue
+            boundary = r'[●•▪■◆]|(?<=。)' if section in ('副作用', '不良反應') else r'[●•▪■◆]'
+            for bullet in re.split(boundary, leaflet_content(row)):
+                text = bullet.strip()
+                if re.search(r'停藥|改劑量|手術|CABG', text):
+                    continue
+                if 0 < len(text) <= 320 and text.endswith(('。', '！')) and re.search(terms, text):
+                    return (f'仿單「{section}」原文 [1]\n{text}\n\n'
+                            '僅憑目前描述無法判定是否適用於您，請向醫師或藥師核對。', [row])
+    return None
+
+
 def current_question(question):
     return question.split('使用者本次問題：', 1)[-1].split('\n前次問題：', 1)[0].strip()
 
@@ -81,7 +118,7 @@ def surgery_query(question):
     current = current_question(question)
     if SURGERY_EVIDENCE.search(current):
         return current
-    if not SURGERY_FOLLOW_UP.search(current) or FOOD_QUESTION.search(current) or OTHER_TOPIC.search(current):
+    if symptom_topics(current) or not SURGERY_FOLLOW_UP.search(current) or FOOD_QUESTION.search(current) or OTHER_TOPIC.search(current):
         return ''
     earlier = re.findall(r'^前次問題：([^\n]*)', question, re.M)
     previous_surgery = next((item for item in reversed(earlier) if SURGERY_EVIDENCE.search(item)), '')
@@ -94,6 +131,9 @@ def wanted_sections(question):
         return SURGERY_SECTIONS
     if FOOD_QUESTION.search(current):
         return [FOOD_SECTION, '警語／注意事項', '藥物交互作用', '用法用量']
+    topics = symptom_topics(current)
+    if topics:
+        return list(dict.fromkeys(sec for _, sections in topics for sec in sections))
     return [sec for sec, words in SECTION_KEYWORDS.items() if any(w in current for w in words)]
 
 
@@ -106,6 +146,9 @@ def retrieval_question(question):
         return surgery + ' 手術 術後 仿單警語 禁忌'
     if FOOD_QUESTION.search(current):
         return current + ' 食物 飲食 酒精 飲酒 隨餐 用餐 空腹'
+    topics = symptom_topics(current)
+    if topics:
+        return current + ' ' + ' '.join(terms.replace('|', ' ') for terms, _ in topics)
     return current
 
 
@@ -155,6 +198,8 @@ def search_drugs(question, top_k=None, use_vectors=True, *, drug_id=None):
         evidence_pattern = SURGERY_EVIDENCE_SQL
     elif FOOD_QUESTION.search(current):
         evidence_pattern = '食物|飲食|酒精|飲酒|隨餐|用餐|空腹|葡萄柚'
+    elif symptom_topics(current):
+        evidence_pattern = '|'.join(terms for terms, _ in symptom_topics(current))
     brand, strength = drug_name_hints(question)
     client=openai_client() if use_vectors and config.USE_EMBEDDINGS else None
     vector=None
@@ -393,6 +438,8 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         '依據不足就說清楚缺什麼，不宣稱安全，不提供個人化處方、停藥或改劑量指示。'
         '用繁體中文純文字，不使用 Markdown，盡量在 200 字內。'
     )
+    if symptom_topics(current) and not surgery:
+        system += '本輪症狀是新主題，請勿沿用前輪手術情境。區分仿單所列副作用與禁忌條件，不可推斷診斷或嚴重程度。'
     model_question = question
     if memory is not None:
         system += (
@@ -424,8 +471,9 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                 'Drug RAG model returned no answer (finish_reason=%s)',
                 getattr(choice, 'finish_reason', None),
             )
-    except Exception:
-        logging.getLogger(__name__).warning('Drug RAG answer generation failed')
+    except Exception as exc:
+        logging.getLogger(__name__).warning('Drug RAG answer generation failed (%s, status=%s)',
+                                            type(exc).__name__, getattr(exc, 'status_code', None))
         answer = ''
     inference_ms = (time.perf_counter() - inference_started) * 1000
     metadata = {}
@@ -449,4 +497,10 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                 else '這是仿單寫的手術警語。請用出院摘要上的手術名稱，向手術醫師或藥師確認是否適用。'
             )
             return _timed_answer(f'和手術有關的警語 [1]\n{excerpt}\n\n{scope}', [row], started)
-    return _timed_answer('已找到這款藥的仿單，但這次未能產生回答。若涉及近期手術或用藥決定，請直接向醫師或藥師核對。', [], started)
+    if not surgery and len(resolved_ids) <= 1 and not FOOD_QUESTION.search(current) and not INTERACTION.search(current):
+        excerpt = symptom_excerpt(sources, symptom_topics(current))
+        if excerpt:
+            return dict(_timed_answer(*excerpt, started), unresolved=True,
+                        retrieval_ms=retrieval_ms, llm_inference_ms=inference_ms)
+    return dict(_timed_answer('已找到仿單，但暫時無法可靠回答這個問題。請向醫師或藥師核對。', [], started),
+                unresolved=True, retrieval_ms=retrieval_ms, llm_inference_ms=inference_ms)
