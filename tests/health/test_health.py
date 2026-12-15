@@ -45,23 +45,6 @@ class Normalize(unittest.TestCase):
         self.assertEqual(a["dedupe_key"], b["dedupe_key"])
 
 
-class ManualEntry(unittest.TestCase):
-    def test_formats(self):
-        readings, name = hs.parse_manual_entry("血壓 130/80 72")
-        self.assertEqual([m for m, _ in readings], ["bp_systolic", "bp_diastolic", "heart_rate"])
-        self.assertIsNone(name)
-        readings, name = hs.parse_manual_entry("血壓130／85 王小明")
-        self.assertEqual(name, "王小明")
-        self.assertEqual(hs.parse_manual_entry("血糖 110")[0], [("blood_glucose", Decimal("110"))])
-        self.assertIsNone(hs.parse_manual_entry("今天血壓有點高"))
-        self.assertIsNone(hs.parse_manual_entry("血壓有點高"))
-
-    def test_errors(self):
-        for text in ["血壓 80/130", "血壓 300/80", "血壓 高", "血糖 5"]:
-            with self.assertRaises(hs.HealthDataError, msg=text):
-                hs.parse_manual_entry(text)
-
-
 def m(metric_points, source="apple_healthkit"):
     return [(at, float(v), source) for at, v in metric_points]
 
@@ -82,10 +65,10 @@ class Timeline(unittest.TestCase):
             "symptoms": [{"at": t0 + timedelta(hours=1), "type": "頭暈", "severity": "moderate",
                           "description": "<script>alert(1)</script>"}],
             "measurements": {
-                "heart_rate": m(heart) + m([(t0 + timedelta(hours=2), 99)], "manual"),
+                "heart_rate": m(heart),
                 "spo2": m([(t0 + timedelta(hours=3), 93), (t0 + timedelta(hours=6), 90)]),
-                "bp_systolic": m([(t0 + timedelta(hours=2), 100)], "manual"),
-                "bp_diastolic": m([(t0 + timedelta(hours=2), 60)], "manual"),
+                "bp_systolic": m([(t0 + timedelta(hours=2), 100)]),
+                "bp_diastolic": m([(t0 + timedelta(hours=2), 60)]),
             },
         }
 
@@ -96,7 +79,7 @@ class Timeline(unittest.TestCase):
         row = report["rows"][0]
         self.assertEqual(row["medications"], ["A", "B"])
         self.assertEqual(row["hr_before"], 70)
-        self.assertEqual((row["hr_after_min"], row["hr_after_max"]), (56, 60))  # 不含手動輸入的脈搏
+        self.assertEqual((row["hr_after_min"], row["hr_after_max"]), (56, 60))
         self.assertEqual(row["spo2_after_min"], 93)
         self.assertEqual([s["type"] for s in row["symptoms"]], ["頭暈"])
         self.assertEqual(row["pressures"][0]["systolic"], 100)
@@ -245,8 +228,10 @@ class Database(unittest.TestCase):
             cur.execute("INSERT INTO medication_logs(patient_id,medication_id,scheduled_at,taken_at,status) "
                         "VALUES (%s,%s,%s,%s,'taken')", (self.patient, self.med, now - timedelta(hours=3),
                                                           now - timedelta(hours=3)))
-            hs.save_manual_entry(cur, self.patient, hs.parse_manual_entry("血壓 128/82 70")[0],
-                                 now=now - timedelta(hours=2))
+            hs.save_records(cur, [
+                hs.make_record(self.patient, "apple_healthkit", metric, value, now - timedelta(hours=2))
+                for metric, value in [("HKQuantityTypeIdentifierBloodPressureSystolic", 128),
+                                      ("HKQuantityTypeIdentifierBloodPressureDiastolic", 82)]])
             token = tl.create_link(cur, self.patient, self.user)
             expired = tl.create_link(cur, self.patient, self.user, hours=-1)
         db.close()

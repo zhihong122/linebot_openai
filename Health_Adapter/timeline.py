@@ -1,4 +1,4 @@
-"""就診時間線：把服藥回報、不舒服回報、穿戴與手動量測排在同一條時間軸上。
+"""就診時間線：把服藥回報、不舒服回報、穿戴裝置與健康 App 的量測排在同一條時間軸上。
 
 產出一頁可列印的網頁（瀏覽器可「列印 → 另存 PDF」），透過有效期 24 小時的
 連結給醫師看。只呈現時間上的對應與統計，不判斷異常、不推論因果。
@@ -131,16 +131,15 @@ def _within(points, start, end):
 
 
 def blood_pressure(measurements):
-    """把同一時間的收縮壓、舒張壓配成一筆；同時輸入的脈搏一起帶出。"""
+    """把同一時間的收縮壓、舒張壓配成一筆；同時量到的脈搏一起帶出。"""
     dia = {at: value for at, value, _ in measurements.get("bp_diastolic", [])}
-    pulse = {at: value for at, value, source in measurements.get("heart_rate", [])
-             if source == "manual"}
+    pulse = {at: value for at, value, _ in measurements.get("heart_rate", [])}
     return [{"at": at, "systolic": value, "diastolic": dia.get(at), "pulse": pulse.get(at)}
             for at, value, _ in measurements.get("bp_systolic", [])]
 
 
 def windows(events, measurements, symptoms):
-    heart = [p for p in measurements.get("heart_rate", []) if p[2] != "manual"]
+    heart = measurements.get("heart_rate", [])
     spo2 = measurements.get("spo2", [])
     pressures = blood_pressure(measurements)
     rows = []
@@ -169,7 +168,7 @@ def coverage(heart_buckets, start, end):
 
 
 def build(data, start, end):
-    heart = bucket([p for p in data["measurements"].get("heart_rate", []) if p[2] != "manual"])
+    heart = bucket(data["measurements"].get("heart_rate", []))
     events = dose_events(data["doses"])
     return {
         "name": data["name"],
@@ -324,7 +323,7 @@ def render(report, generated_at=None):
         out.append("<tr><td colspan='3' class='na'>無</td></tr>")
     out.append("</table></div><div>")
 
-    out.append("<h2>血壓／血糖（手動輸入）</h2><table><tr><th>時間</th><th>項目</th><th>數值</th></tr>")
+    out.append("<h2>血壓／血糖（血壓計、血糖機同步到健康 App）</h2><table><tr><th>時間</th><th>項目</th><th>數值</th></tr>")
     entries = [(p["at"], "血壓", f"{p['systolic']:.0f}/{p['diastolic']:.0f} mmHg"
                 + (f"，脈搏 {p['pulse']:.0f}" if p["pulse"] is not None else ""))
                for p in report["pressures"] if p["diastolic"] is not None]

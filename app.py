@@ -17,7 +17,6 @@ from Health_Adapter.Google_Health_Adapter.google_health import register_google_h
 from Health_Adapter.Apple_Health_Adapter.apple_health import register_apple_health
 from Health_Adapter import health_store
 from Health_Adapter import timeline as health_timeline
-from Health_Adapter.health_store import HealthDataError
 from openai import OpenAI
 from medications import reminders
 from medications.medication_analyzer import analyze_medication_image
@@ -139,7 +138,7 @@ GROUP_FLEX_MENUS = {
             "elder_medicine": [("藥物清單", "elder_medicine_list"), ("藥物資訊", "elder_medicine_info"), ("剩餘藥量", "elder_medicine_remaining"), ("拍攝藥袋", "elder_medicine_capture"), ("停用藥物", "elder_medicine_stop")],
             "elder_taken": [("早餐已服", "elder_taken_breakfast"), ("午餐已服", "elder_taken_lunch"), ("晚餐已服", "elder_taken_dinner"), ("睡前已服", "elder_taken_bedtime"), ("今日紀錄", "elder_taken_today")],
             "elder_discomfort": [("頭暈", "elder_discomfort_dizziness"), ("頭痛", "elder_discomfort_headache"), ("想吐", "elder_discomfort_nausea"), ("睡不好", "elder_discomfort_sleep"), ("其他問題", "elder_discomfort_other")],
-            "elder_calendar": [("查看行事曆", "elder_calendar_view"), ("新增行程", "elder_calendar_add"), ("修改行程", "elder_calendar_edit"), ("刪除行程", "elder_calendar_delete"), ("回診提醒", "elder_calendar_reminder")],
+            "elder_calendar": [("查看行事曆", "elder_calendar_view"), ("新增行程", "elder_calendar_add"), ("修改／刪除", "elder_calendar_manage"), ("回診提醒", "elder_calendar_reminder"), ("看診資料", "elder_visit_report")],
             "elder_sos": [("緊急聯絡人 1", "elder_sos_contact1"), ("緊急聯絡人 2", "elder_sos_contact2"), ("通知全部", "elder_sos_notify_all")],
         },
     },
@@ -1264,6 +1263,8 @@ ELDER_MEDICATION_ACTIONS = {
     "elder_calendar_edit",
     "elder_calendar_delete",
     "elder_calendar_reminder",
+    "elder_calendar_manage",
+    "elder_visit_report",
     "elder_calendar_select_event",
     "elder_calendar_save_datetime",
     "elder_calendar_confirm_delete",
@@ -2532,6 +2533,23 @@ def handle_elder_extended_postback(event, action, params):
 
     if action == "elder_calendar_view":
         reply_text(event.reply_token, elder_calendar_text(patient))
+        return True
+
+    if action == "elder_calendar_manage":
+        reply_message(
+            event.reply_token,
+            make_quick_reply_message(
+                "要修改還是刪除行程？",
+                [
+                    postback_item("修改行程", "action=elder_calendar_edit", "修改行程"),
+                    postback_item("刪除行程", "action=elder_calendar_delete", "刪除行程"),
+                ],
+            ),
+        )
+        return True
+
+    if action == "elder_visit_report":
+        reply_text(event.reply_token, timeline_link_text(event, line_user_id, patient))
         return True
 
     if action == "elder_calendar_add":
@@ -5738,7 +5756,7 @@ def handle_report_selected_patient(event, user_id, action, patient):
 
 
 # =========================================================
-# 健康資料：就診時間線、上傳金鑰、手動輸入
+# 健康資料：看診資料連結、上傳金鑰
 # =========================================================
 
 def public_base_url():
@@ -5755,7 +5773,7 @@ def is_private_chat(event):
 
 def timeline_link_text(event, line_user_id, patient):
     if not is_private_chat(event):
-        return "就診時間線含健康資料，請在 Bot 私人聊天室按「匯出摘要」取得連結。"
+        return "看診資料含健康資料，請在 Bot 私人聊天室取得連結。"
     base = public_base_url()
     if not base:
         return "（尚未設定 PUBLIC_BASE_URL，無法產生就診時間線連結。）"
@@ -5769,7 +5787,7 @@ def timeline_link_text(event, line_user_id, patient):
     finally:
         connection.close()
     return (
-        f"就診時間線（近 {health_timeline.DEFAULT_DAYS} 天服藥、不舒服回報與心率、血氧、血壓）："
+        f"看診資料（近 {health_timeline.DEFAULT_DAYS} 天服藥、不舒服回報與心率、血氧）："
         f"\n{base}/health/timeline/{token}\n"
         f"連結 {health_timeline.LINK_HOURS} 小時內有效，看診時直接打開給醫師看，"
         "或用瀏覽器列印存成 PDF。請勿轉傳給其他人。"
@@ -5809,68 +5827,6 @@ def handle_health_key_command(event, user):
         reply_text(event.reply_token, health_key_text(event, patient["patient_id"]))
     else:
         reply_text(event.reply_token, "請由家屬或長者本人產生上傳金鑰。")
-    return True
-
-
-VITAL_LABELS = {"bp_systolic": "收縮壓", "bp_diastolic": "舒張壓",
-                "heart_rate": "脈搏", "blood_glucose": "血糖"}
-
-
-def resolve_vital_patient(event, user, patient_name):
-    """回傳 (patient_id, 顯示名稱) 或 (None, 錯誤訊息)。"""
-    role = (user.get("role") or "").lower()
-    line_user_id = get_user_id(event)
-    if role in {"elderly", "elder", "patient"}:
-        patient = get_elder_patient_by_line_user_id(line_user_id)
-        return patient["patient_id"], patient["patient_name"]
-    if role == "caregiver":
-        patient = get_selected_caregiver_patient(line_user_id, required=False)
-        if not patient:
-            return None, "Please select a patient first. 請先選擇長者。"
-        return patient["patient_id"], patient["patient_name"]
-    if role == "family":
-        patients = list_family_patients(ensure_family_admin(line_user_id)["id"])
-        if patient_name:
-            patients = [p for p in patients if p["display_name"] == patient_name]
-        if len(patients) == 1:
-            return patients[0]["patient_id"], patients[0]["display_name"]
-        if not patients:
-            return None, "找不到這位長者，請確認姓名與家庭管理中的名稱相同。"
-        names = "、".join(p["display_name"] for p in patients[:8])
-        return None, f"家庭中有多位長者，請在最後加上姓名，例如：血壓 130/80 {patients[0]['display_name']}\n（{names}）"
-    return None, "目前身份無法輸入量測資料。"
-
-
-def handle_manual_vital(event, user, user_text):
-    try:
-        parsed = health_store.parse_manual_entry(user_text)
-    except HealthDataError as error:
-        # 正在輸入其他內容（例如不舒服的說明）時，不攔截像「血壓 偏高」這類文字。
-        if get_operation_state(get_user_id(event)):
-            return False
-        reply_text(event.reply_token, str(error))
-        return True
-    if not parsed:
-        return False
-    readings, patient_name = parsed
-    patient_id, name = resolve_vital_patient(event, user, patient_name)
-    if not patient_id:
-        reply_text(event.reply_token, name)
-        return True
-    connection = get_db_connection()
-    try:
-        with connection:
-            with connection.cursor() as cursor:
-                moment = health_store.save_manual_entry(
-                    cursor, patient_id, readings, entered_by=user.get("id"))
-    finally:
-        connection.close()
-    values = "、".join(f"{VITAL_LABELS[metric]} {value:.0f}" for metric, value in readings)
-    reply_text(
-        event.reply_token,
-        f"已記錄 {name} {moment.astimezone(TAIPEI_TZ):%m/%d %H:%M}：{values}。"
-        "\n會出現在「匯出摘要」的就診時間線。系統不判斷數值是否正常，有疑慮請詢問醫師。",
-    )
     return True
 
 
@@ -6623,8 +6579,6 @@ def handle_text_message(event):
         if user and user_text == "健康上傳金鑰":
             return handle_health_key_command(event, user)
 
-        if user and handle_manual_vital(event, user, user_text):
-            return
 
         if user_text == "取消" and user_id:
             clear_operation_state(user_id)

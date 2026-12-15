@@ -1,6 +1,6 @@
 """健康量測資料的共用儲存層。
 
-Apple Health（HealthWear App 或 iOS 捷徑）、Google Health API 與 LINE 手動輸入
+Apple Health（HealthWear App 或 iOS 捷徑）與 Google Health API
 都寫進同一張 health_measurements，時間線匯出只讀這張表。
 
 這裡只做格式檢查與儲存，不判斷數值是否異常：異常門檻屬於臨床判斷，
@@ -57,7 +57,7 @@ METRIC_ALIASES = {
     "hkquantitytypeidentifierbloodglucose": "blood_glucose",
 }
 
-SOURCES = {"apple_healthkit", "google_health_api", "manual"}
+SOURCES = {"apple_healthkit", "google_health_api"}
 
 
 def normalize_metric(metric):
@@ -267,50 +267,3 @@ def save_records(cursor, records):
         )
         ids.append(cursor.fetchone()[0])
     return ids
-
-
-# =========================================================
-# LINE 手動輸入
-# =========================================================
-
-def parse_manual_entry(text):
-    """解析「血壓 130/80」「血壓 130/80 72」「血糖 110」，可在最後加長者姓名。
-
-    回傳 (readings, patient_name) 或 None（不是這類指令）。
-    readings 為 [(metric, Decimal)]；格式或範圍錯誤時拋 HealthDataError。
-    """
-    import re
-
-    text = (text or "").strip().replace("／", "/").replace("　", " ")
-    match = re.fullmatch(
-        r"血壓\s*(\d{2,3})\s*/\s*(\d{2,3})(?:\s+(\d{2,3}))?(?:\s+(\S.{0,30}))?", text)
-    if match:
-        sys_v = parse_value("bp_systolic", match.group(1))
-        dia_v = parse_value("bp_diastolic", match.group(2))
-        if dia_v >= sys_v:
-            raise HealthDataError("收縮壓應大於舒張壓，請確認輸入順序，例如：血壓 130/80")
-        readings = [("bp_systolic", sys_v), ("bp_diastolic", dia_v)]
-        if match.group(3):
-            readings.append(("heart_rate", parse_value("heart_rate", match.group(3))))
-        return readings, (match.group(4) or "").strip() or None
-    match = re.fullmatch(r"血糖\s*(\d{2,3})(?:\s+(\S.{0,30}))?", text)
-    if match:
-        return ([("blood_glucose", parse_value("blood_glucose", match.group(1)))],
-                (match.group(2) or "").strip() or None)
-    if re.match(r"^(血壓|血糖)(\s|\d|$)", text):
-        raise HealthDataError(
-            "格式：血壓 130/80（可加脈搏：血壓 130/80 72）或 血糖 110（mg/dL）")
-    return None
-
-
-def save_manual_entry(cursor, patient_id, readings, entered_by=None, now=None):
-    moment = now or datetime.now(timezone.utc)
-    entry_id = secrets.token_hex(8)
-    records = [
-        make_record(patient_id, "manual", metric, value, moment,
-                    raw={"entered_by": str(entered_by) if entered_by else None},
-                    external_id=entry_id, now=moment)
-        for metric, value in readings
-    ]
-    save_records(cursor, records)
-    return moment

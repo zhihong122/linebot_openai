@@ -173,5 +173,5 @@ python -m RAG.eval_identity_selfmatch
 - [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)：問答記憶、測試、部署與回滾
 - [`docs/MEDICATION_REMINDERS.md`](docs/MEDICATION_REMINDERS.md)：服藥提醒
 - [`docs/MASTER_ROLE_SWITCH.md`](docs/MASTER_ROLE_SWITCH.md)：管理者身份切換
-- [`docs/HEALTH_TIMELINE.md`](docs/HEALTH_TIMELINE.md)：穿戴資料、手動量測與就診時間線
+- [`docs/HEALTH_TIMELINE.md`](docs/HEALTH_TIMELINE.md)：穿戴資料、看診資料（就診時間線）與長者行事曆選單
 - [`RAG/V2.md`](RAG/V2.md)：藥袋補充的預先審核摘要路徑
