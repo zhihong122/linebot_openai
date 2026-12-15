@@ -8,7 +8,7 @@ CHAT_BASE_URL = os.getenv('RAG_CHAT_BASE_URL', 'http://localhost:11434/v1').rstr
 CHAT_API_KEY = os.getenv('RAG_CHAT_API_KEY', 'ollama')
 CHAT_TIMEOUT = float(os.getenv('RAG_CHAT_TIMEOUT', '180'))
 # The server's context window (Ollama num_ctx). Evidence is cut to fit inside it.
-CHAT_CONTEXT_TOKENS = max(2048, int(os.getenv('RAG_CHAT_CONTEXT_TOKENS', '4096')))
+CHAT_CONTEXT_TOKENS = max(2048, int(os.getenv('RAG_CHAT_CONTEXT_TOKENS', '16384')))
 CHAT_KEEP_ALIVE = os.getenv('RAG_CHAT_KEEP_ALIVE', '24h').strip()
 CHAT_MAX_TOKENS = max(256, int(os.getenv('RAG_CHAT_MAX_TOKENS', '1024')))
 CF_ACCESS_CLIENT_ID = os.getenv('CF_ACCESS_CLIENT_ID', '').strip()
