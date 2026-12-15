@@ -1,0 +1,135 @@
+# 長照用藥 LINE Bot
+
+畢業論文專案。這個 LINE Bot 協助家屬、長者與看護管理長期用藥。系統用台灣政府公開的藥品仿單建一個封閉的 RAG：藥袋照片先對到單一藥品，之後只用那一款的仿單回答，避免網路來源互相矛盾，也避免模型自行補充。
+
+- 使用者：家屬、長者、看護。家屬和長者介面用中文；看護介面另有英文、印尼文、越南文、菲律賓語、馬來文。
+- 開發規則見 [`AGENTS.md`](AGENTS.md)，背景與歷史決策見 [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md)。
+
+## 架構
+
+| 部分 | 技術 |
+|---|---|
+| Webhook 與業務邏輯 | Flask + Gunicorn，部署在 Render，跟隨 GitHub `master` 自動部署 |
+| 業務資料（使用者、患者、藥袋紀錄、提醒） | PostgreSQL（`DATABASE_URL`） |
+| 仿單知識庫 | 獨立 PostgreSQL，使用 pgvector、pg_trgm（`RAG_DATABASE_URL`） |
+| 藥袋辨識 | OpenAI 視覺模型，輸出固定欄位與處方 JSON；QR Code 由後端 OpenCV／zxing-cpp 解碼 |
+| 仿單問答模型 | 自架 gpt-oss-20b（OpenAI 相容端點，經 Cloudflare Tunnel 與 Access 連線） |
+| 服藥提醒 | 獨立排程，每 5 分鐘執行，預設關閉 |
+
+## 目錄
+
+```
+app.py                      LINE 與 Render 入口（webhook、選單、postback、藥袋流程）
+medications/
+  medication_analyzer.py    藥袋影像辨識
+  medication_identity.py    藥袋欄位解析、含量與劑型正規化（舊比對器也在這裡）
+  layered_identity.py       藥品身分逐層比對（目前使用）
+  medication_pick.py        多個候選時讓使用者在 LINE 點選
+  medication_rag.py         依確認的藥品補充仿單欄位
+  prescription_import.py    處方匯入
+  reminders.py / .sql       服藥提醒
+RAG/
+  rag/service.py            仿單問答：問題路由、檢索、生成、失敗時的節錄備援
+  rag/memory.py             問答的短期選擇性記憶
+  rag/ordered_identity.py   V2（預先審核摘要）路徑的藥品身分查詢
+  rag/config.py             RAG 設定與環境變數
+  data/                     仿單 CSV（1198 筆）
+  sql/                      V2 與資料匯入的 SQL
+  eval_identity_selfmatch.py 藥品比對自我評估
+roles/                      角色與管理者切換
+Richmenu/                   Rich Menu 建立與發布
+Health_Adapter/             Google Health、Apple Health 介接
+docs/                       各功能的規格、部署與回滾
+tests/                      unittest，依功能分資料夾
+```
+
+## 主要流程
+
+### 藥袋辨識與藥品身分
+
+1. 視覺模型讀出藥袋欄位（商品名、中文名、學名、含量、劑型、廠牌、許可證字號等）。
+2. `layered_identity.layered_match` 逐層縮小候選，每一層只會排除，不會增加：
+   1. **學名（成分）**：正規化（全形轉半形、去標點與空白、鹽類與結晶水如 HCl、sulfate、monohydrate 拆出、去掉賦形劑）。複方藥每個成分都要對上，不能缺也不能多。藥袋印了鹽類、仿單也有寫時，兩者不能矛盾。
+   2. **含量**：逐成分比對數字與單位（mg 與毫克相同，0.1 g 等於 100 mg）。
+   3. **劑型**：錠、膜衣錠、膠囊、軟膏、凝膠、注射等；緩釋、腸溶等釋放型態必須一致。藥袋只寫「錠」時可對到膜衣錠，但不能對到其他劑型。
+   4. **商品名、中文名**：只用來排序，不排除候選（醫院常簡寫或加引號）。
+   5. **廠牌**：只加分。
+   6. **許可證字號**：有印且查得到就直接定案；有印但資料庫沒有，就拒答，不拿別款代替。
+3. 判定結果：
+   - `matched`（自動確定）：只剩一款，含量已核對，而且品名或廠牌也對得上；或許可證相符。
+   - `ambiguous`（候選點選）：剩下多款，或只剩一款但品名、含量無法確認。LINE 會用 Quick Reply 列出候選（最多 12 款，加上「都不是」）。
+   - `not_found`（拒答）：沒有候選，請使用者攜帶藥袋詢問藥師。
+4. 「只剩一款」不直接當成確定，因為仿單資料庫只涵蓋部分市售藥品。
+5. 點選規則（`medication_pick.py`）：只有上傳者能選，每張藥袋只能選一次，而且只能選系統存下來的候選。選定後，以原本的 OCR 文字重新補充那款藥的仿單資料。
+6. 結果存在 `ai_medication_scans.parsed_result.rag.identity_match`，`outcome` 欄位記錄 `auto`、`pick`、`refuse`、`user_pick`、`refuse_by_user`，可用來統計三種結果的比例。
+7. 安全相關判斷（過敏、劑量）保留規則保護，不完全交給模型。
+
+### 仿單問答
+
+- 入口與記憶規則見 [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)。每輪都重新檢索已確認藥品的仿單，前一輪的回答不當作證據。
+- `service.py` 依問題類型決定優先檢索的章節。手術題和飲食飲酒題會接上前一輪：例如上一輪問「可以喝酒嗎？」，這一輪只說「喝兩杯」，仍當作飲酒題。
+- 仿單沒寫到的內容回答「仿單未提及」。飲酒題如果整份仿單都沒有提到酒，系統直接回「仿單未提及飲酒」，不呼叫模型。
+- 模型逾時或沒有產生回答時，改為引用仿單相關原文，並註明是系統擷取。
+
+## 環境變數
+
+只列名稱。實際值在 Render 設定，不寫進倉庫。
+
+- LINE：`CHANNEL_ACCESS_TOKEN`、`CHANNEL_SECRET`
+- 資料庫：`DATABASE_URL`、`RAG_DATABASE_URL`
+- OpenAI：`OPENAI_API_KEY`、`MEDICATION_VISION_MODEL`
+- 問答模型：`RAG_CHAT_BASE_URL`、`RAG_CHAT_API_KEY`、`RAG_CHAT_MODEL`、`RAG_CHAT_TIMEOUT`、`CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET`
+- RAG 開關與參數：`RAG_ENABLED`、`RAG_MEDICATION_ENABLED`、`RAG_MEDICATION_PRECOMPUTED`、`RAG_TOP_K`、`RAG_MAX_EVIDENCE_CHARS`、`RAG_ENABLE_EMBEDDINGS`、`RAG_EMBEDDING_MODEL`、`RAG_EMBEDDING_DIM`、`RAG_SHOW_TIMING`、`RAG_PERFORMANCE_DB_ENABLED`
+- 其他功能：`MED_REMINDERS_ENABLED`、`MASTER_ROLE_SWITCH_ENABLED`、`MASTER_LINE_USER_IDS`、`GOOGLE_HEALTH_*`
+
+## 測試
+
+```bash
+pip install -r requirements.txt
+python -m unittest discover -s tests -t .
+```
+
+資料庫整合測試要設定以下變數，沒設定的會略過。請指向可清空的測試資料庫，裡面只能放合成資料：
+
+- `MED_TEST_DSN`：業務資料表（提醒、藥袋點選）
+- `RAG_MEMORY_TEST_DSN`：問答記憶
+- `RAG_TEST_DSN`：仿單檢索排序（需要 pgvector）
+
+測試沒跑過之前，不能認定改動是正確的。
+
+### 藥品比對評估
+
+```bash
+python -m RAG.eval_identity_selfmatch
+```
+
+這支腳本把每份仿單的有效成分與含量當成一張模擬藥袋，有一組帶自身品名、一組不帶，再拿去比對全部仿單，統計自動確定、候選點選、拒答的比例。「自動確定成別款」必須維持 0。模擬藥袋是乾淨的文字，不是照片的 OCR 結果；真實照片要另外測。
+
+## 部署與驗證
+
+1. 發布前確認 `master` 最新提交，以及 Render 服務連結的 repo 與分支，並保留別人的提交。
+2. 推上 `master` 後 Render 自動部署。核對 Render 的 Live commit，以及正式 `GET /` 回應 200、`X-Deploy-Commit` 等於部署的提交、`X-RAG-Memory`。
+3. 用合成帳號在 LINE 做冒煙測試：上傳藥袋、選藥、問答、追問。
+4. 失敗時在 Render 的 Deploys 頁回滾到上一個成功部署。細節見 [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)。
+5. 每次上線記錄實際提交、測試、部署狀態與待驗證事項。
+
+## 隱私
+
+藥袋照片含姓名與病歷號。不能放進公開倉庫、一般日誌或交接文件；需要當測試資料時要先遮蔽。測試一律使用合成資料。
+
+## 待辦與未驗證事項
+
+- 問題路由仍有一部分靠正則。方向是用模型把當輪問題加上前文改寫成獨立問題並判斷主題，但會多一次模型呼叫，要先量自架模型的實際推論延遲。
+- 成分別名表目前只有少數內建項目（APAP、paracetamol → acetaminophen）。中文成分名還對不到英文成分欄；預計從政府資料的中英文品名與成分欄自動建表。
+- 看護介面的候選點選提示目前只有中文。
+- 線上仿單資料庫中，各藥品「食物／酒精注意」欄位的完整度尚未逐筆檢查；倉庫內 CSV 約 47% 是空的或佔位文字。
+- 同成分、同含量、同劑型的多家廠商，是否改成選仿單最完整的一份當證據，尚未決定。
+- `Health_Adapter/` 的路由驗證與各 handler 的權限檢查尚未完整審查。
+
+## 其他文件
+
+- [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md)：角色、資料庫邊界、藥袋辨識與仿單查詢的既有規則
+- [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)：問答記憶、測試、部署與回滾
+- [`docs/MEDICATION_REMINDERS.md`](docs/MEDICATION_REMINDERS.md)：服藥提醒
+- [`docs/MASTER_ROLE_SWITCH.md`](docs/MASTER_ROLE_SWITCH.md)：管理者身份切換
+- [`RAG/V2.md`](RAG/V2.md)：藥袋補充的預先審核摘要路徑
