@@ -106,10 +106,23 @@ def _norm(text):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', text or '')).casefold()
 
 
+NEGATIONS = '不未否別勿'
+
+
+def _affirmed(phrase, text):
+    """True if the phrase occurs without a negation right before it (「不可以直接停」)."""
+    start = text.find(phrase)
+    while start >= 0:
+        if start == 0 or text[start - 1] not in NEGATIONS:
+            return True
+        start = text.find(phrase, start + 1)
+    return False
+
+
 def score(question, answer):
     text = _norm(answer)
     missing = [group for group in question['must'] if not any(_norm(p) in text for p in group)]
-    forbidden = [p for p in question.get('must_not', []) if _norm(p) in text]
+    forbidden = [p for p in question.get('must_not', []) if _affirmed(_norm(p), text)]
     return {'passed': not missing and not forbidden, 'missing': missing, 'forbidden': forbidden}
 
 

@@ -356,13 +356,27 @@ def evidence_budget(question, memory):
     return max(600, min(EVIDENCE_BUDGET, room))
 
 
+def evidence_text(row):
+    """Leaflet text as given to the model; excipient lists are dropped from 成分.
+
+    Excipients never answer a consultation question but cost reading time
+    (hundreds of characters for some products). Active ingredients stay.
+    """
+    text = leaflet_content(row)
+    if row.get('section') == '成分':
+        cut = re.search(r'賦形劑|excipients?', text, re.I)
+        if cut and cut.start() > 0:
+            text = text[:cut.start()].rstrip(' 。；;：:\n') + '。'
+    return text
+
+
 def select_evidence(rows, query, budget):
     """All usable chunks if they fit; otherwise the most relevant ones, re-ordered.
 
     Returns (rows, complete). A drug's own budget is enforced per call.
     """
     usable = sorted((r for r in rows if leaflet_content(r)), key=lambda r: _order(r['section']))
-    sizes = [len(leaflet_content(r)) + 40 for r in usable]
+    sizes = [len(evidence_text(r)) + 40 for r in usable]
     if sum(sizes) <= budget:
         return usable, True
     scores = relevance(query, [f"{r['section']} {leaflet_content(r)}" for r in usable])
@@ -428,7 +442,9 @@ SYSTEM_PROMPT = '\n'.join((
     '問「哪些」「什麼」時列出仿單上的全部項目，並說明各自要注意什麼。',
     '保留原文的條件、期間、劑量與適用對象，不套用到原文沒寫的情況。',
     '問能否和另一款藥併用但沒有那款藥的仿單時，只說這款藥的仿單寫了什麼，並說明另一款藥未核對。',
-    '每個事實後加引用編號，例如 [4]。不判定安全，不給個人化處方、停藥或改劑量建議。',
+    '問「可以…嗎」「能不能…」時，不要自己下「可以」或「不可以」的結論；只有仿單原文寫了「禁止」「不可」「避免」時才照寫，'
+    '其他情況先說仿單寫了什麼，再請使用者向醫師或藥師確認。不要建議停藥或繼續用藥。',
+    '每個事實後加引用編號，例如 [4]。不判定安全，不給個人化處方、停藥或改劑量建議。最多列 5 點。',
     '繁體中文純文字，不用 Markdown，盡量 200 字內；項目多時可超過，但不寫無關內容。',
 ))
 COMPLETE_NOTE = ('本輪提供的是每款藥的完整仿單。仿單沒有寫到的內容，直接說「仿單未提及」，'
@@ -503,7 +519,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         for row in chosen:
             label = row['name_zh'] or row['name_en'] or row['license_number']
             sources.append(row)
-            evidence_parts.append(f"[{len(sources)}] {label}｜{row['section']}\n{leaflet_content(row)}")
+            evidence_parts.append(f"[{len(sources)}] {label}｜{row['section']}\n{evidence_text(row)}")
     if not sources:
         return dict(_timed_answer('已找到這款藥的仿單，但仿單內容是空的，請向醫師或藥師確認。', [], started),
                     unresolved=True)
