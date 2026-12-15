@@ -91,12 +91,14 @@ def contact_menu(cur, patient, owner, active, ids, data):
     return "\n".join(lines), buttons
 
 
-def settings(cur, line, command, now, data=None):
+def settings(cur, line, command, now, data=None, *, person=None):
     cur.execute("SELECT p.id::text,u.id::text"+OWNER+" AND u.line_user_id=%s", (line,))
     rows = cur.fetchall()
     if len(rows) != 1:
-        return "請先確認長者帳號只綁定一位有效患者。", []
+        return "無法確認您的本人資料，請聯絡管理員協助核對。", []
     patient, owner = rows[0]
+    if person and (patient, owner) != (str(person["patient_id"]), str(person["user_id"])):
+        return "本人資料已變更，請重新查詢。", []
     lock(cur, patient)
     cur.execute("SELECT contacts FROM med_reminder_settings WHERE patient=%s AND owner_id=%s",
                 (patient, owner))
@@ -205,12 +207,26 @@ def action(cur, line, data, now):
                 ("確認以上均已服用", f"action=med_slot&op=confirm&token={token}&check={digest}")]
 
 
-def timeline(cur, line, now):
+def timeline(cur, line, now, person=None):
     """Read-only. Works before any reminder migration or opt-in."""
-    cur.execute("SELECT p.id::text"+OWNER+" AND u.line_user_id=%s", (line,))
+    if person and person.get("simulated"):
+        cur.execute("""
+            SELECT p.id::text FROM master_role_sessions s
+            JOIN app_users u ON u.id=s.user_id JOIN roles r ON r.id=u.role_id
+            JOIN patients p ON p.id=s.test_patient_id
+            WHERE s.active AND NOT s.disabled AND u.is_active AND p.is_active
+              AND p.linked_user_id IS NULL AND r.code='elderly'
+              AND u.line_user_id=%s AND u.id::text=%s AND p.id::text=%s
+        """, (line, str(person["user_id"]), str(person["patient_id"])))
+    elif person:
+        cur.execute("SELECT p.id::text"+OWNER+
+                    " AND u.line_user_id=%s AND u.id::text=%s AND p.id::text=%s",
+                    (line, str(person["user_id"]), str(person["patient_id"])))
+    else:
+        cur.execute("SELECT p.id::text"+OWNER+" AND u.line_user_id=%s", (line,))
     patients = cur.fetchall()
     if len(patients) != 1:
-        return "請先確認長者帳號只綁定一位有效患者。", []
+        return "無法確認您的本人資料，請聯絡管理員協助核對。", []
     today = now.astimezone(TZ).date()
     cur.execute("""
         WITH days AS (SELECT %s::date+i AS d FROM generate_series(0,7) i)
@@ -272,16 +288,19 @@ def worker_status(cur, now):
     return "尚未確認排程運作，請勿只依賴推播。"
 
 
-def dispatch(cur, line, command, now, data=None):
+def dispatch(cur, line, command, now, data=None, *, person=None):
     if command == "服藥時間":
-        return timeline(cur, line, now)
+        return timeline(cur, line, now, person)
+    if person and person.get("simulated"):
+        return "目前為模擬長者，可查看測試時段。請退出模擬後再管理本人通知。", [
+            ("服藥時間", "action=med_times")]
     cur.execute("SELECT to_regclass('med_reminder_settings') IS NOT NULL")
     if not cur.fetchone()[0]:
-        return "提醒設定尚未就緒，無法儲存或確認通知。請先查看服藥時間。", [
+        return "系統提醒設定尚未就緒，本次未變更通知。請聯絡管理員，無需重新綁定。", [
             ("服藥時間", "action=med_times")]
     if not command:
         return action(cur, line, data, now)
-    text, buttons = settings(cur, line, command, now, data)
+    text, buttons = settings(cur, line, command, now, data, person=person)
     if command in {"開啟服藥提醒", "服藥提醒狀態", "通知對象", "開啟未回報通知", "關閉未回報通知"}:
         text += "\n" + worker_status(cur, now)
     if not buttons:
@@ -289,10 +308,10 @@ def dispatch(cur, line, command, now, data=None):
     return text, buttons
 
 
-def handle(connect, line, command=None, data=None):
+def handle(connect, line, command=None, data=None, *, person=None):
     now = datetime.now(TZ)
     with closing(connect()) as db, db, db.cursor() as cur:
-        return dispatch(cur, line, command, now, data)
+        return dispatch(cur, line, command, now, data, person=person)
 
 
 def targets(cur, token, now):

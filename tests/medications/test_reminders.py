@@ -174,6 +174,29 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
 
 
+    def test_resolved_owner(self):
+        person = dict(user_id=1, patient_id=7)
+        self.assertIn("23:45", r.dispatch(self.cur, "E", "服藥時間", self.now, person=person)[0])
+        self.assertNotIn("23:45", r.dispatch(self.cur, "X", "服藥時間", self.now, person=person)[0])
+        self.assertIn("已變更", r.dispatch(self.cur, "E", "關閉服藥提醒", self.now,
+                                         person=dict(user_id=1, patient_id=8))[0])
+
+    def test_simulated_timeline_and_no_real_writes(self):
+        self.sql("""CREATE TABLE master_role_sessions(user_id int, test_patient_id int,
+                     active boolean, disabled boolean);
+                    INSERT INTO master_role_sessions VALUES(1,7,true,false);
+                    UPDATE patients SET linked_user_id=NULL;
+                    INSERT INTO patients VALUES(8,1,'Other')""")
+        person = dict(user_id=1, patient_id=7, simulated=True)
+        def call(command):
+            return r.dispatch(self.cur, "E", command, self.now, person=person)[0]
+        self.assertIn("23:45", call("服藥時間"))
+        self.assertIn("模擬", call("開啟服藥提醒"))
+        self.sql("SELECT patient FROM med_reminder_settings")
+        self.assertEqual(self.cur.fetchall(), [("7",)])
+        self.sql("UPDATE master_role_sessions SET active=false")
+        self.assertNotIn("23:45", call("服藥時間"))
+
     def test_timeline_without_reminder_tables(self):
         self.sql("DROP TABLE med_reminder_worker,med_reminder_settings")
         self.sql("UPDATE medications SET medication_name='PRIVATE_NAME'")

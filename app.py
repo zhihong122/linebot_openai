@@ -1308,7 +1308,7 @@ def get_elder_patient_by_line_user_id(line_user_id):
     """
     test_patient = master_roles.test_patient(line_user_id, "elderly")
     if test_patient:
-        return test_patient
+        return {**test_patient, "simulated": True}
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
@@ -3211,7 +3211,11 @@ def reply_med_reminder(event, command=None, data=None):
     if getattr(event.source, "type", None) != "user":
         return reply_text(event.reply_token, "請在 Bot 私人聊天室操作服藥提醒。")
     try:
-        text, buttons = reminders.handle(get_db_connection, get_user_id(event), command, data)
+        line = get_user_id(event)
+        if not line:
+            return reply_text(event.reply_token, "無法辨識帳號，請重新開啟聊天室。")
+        person = get_elder_patient_by_line_user_id(line)
+        text, buttons = reminders.handle(get_db_connection, line, command, data, person=person)
     except Exception as error:
         app.logger.error("Medication reminder failed: %s", type(error).__name__)
         return reply_text(event.reply_token, "無法完成操作，請核對服藥紀錄或稍後再試。")
