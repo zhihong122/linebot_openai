@@ -174,7 +174,62 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
 
 
+    def test_timeline_without_reminder_tables(self):
+        self.sql("DROP TABLE med_reminder_worker,med_reminder_settings")
+        self.sql("UPDATE medications SET medication_name='PRIVATE_NAME'")
+        text, buttons = r.dispatch(self.cur, "E", "服藥時間", self.now-timedelta(hours=1))
+        self.assertIn("下一個時段：今天 23:45", text)
+        self.assertIn("未到時間 2 項", text)
+        self.assertNotIn("PRIVATE_NAME", text)
+        self.assertIn(("今日全部", "action=elder_today_all"), buttons)
+        self.assertIn("尚未就緒", r.dispatch(self.cur, "E", "開啟服藥提醒", self.now)[0])
+        self.assertNotIn("23:45", r.dispatch(self.cur, "X", "服藥時間", self.now)[0])
+
+    def test_timeline_after_confirmation_and_midnight(self):
+        self.tick(0)
+        self.sql("UPDATE medication_logs SET status='taken' WHERE schedule_id=1")
+        text, _ = r.timeline(self.cur, "E", self.now+timedelta(minutes=3))
+        self.assertIn("下一個時段：今天 23:55", text)
+        self.assertIn("已服 1 項、尚未回報 1 項", text)
+        text, _ = r.timeline(self.cur, "E", self.now+timedelta(minutes=14))
+        self.assertIn("下一個時段：12/15 23:45", text)
+        self.sql("UPDATE medication_schedules SET is_active=false")
+        self.assertIn("今天沒有服藥排程", r.timeline(self.cur, "E", self.now)[0])
+
+    def test_worker_status_and_opt_out(self):
+        self.assertIn("尚未確認", r.worker_status(self.cur, self.now))
+        self.tick(0, False)
+        self.assertIn("失敗", r.worker_status(self.cur, self.now))
+        self.tick(5)
+        self.assertIn("最近執行", r.worker_status(self.cur, self.now+timedelta(minutes=6)))
+        self.assertIn("尚未確認", r.worker_status(self.cur, self.now+timedelta(minutes=21)))
+        self.sql("DROP TABLE med_reminder_worker")
+        self.assertIn("已關閉", r.dispatch(self.cur, "E", "關閉服藥提醒", self.now)[0])
+        self.assertIn("尚未確認", r.dispatch(self.cur, "E", "開啟服藥提醒", self.now)[0])
+
+
 class MenuTest(unittest.TestCase):
+    def test_regular_user_routes(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tests.integration.test_image_role_integration import load_function
+        route = Mock()
+        env = dict(get_user_id=lambda event: "E", get_user=lambda uid: {"role": "elderly"},
+                   reminders=r, reply_med_reminder=route, parse_qs=parse_qs,
+                   master_roles=SimpleNamespace(handle_text=lambda e: False))
+        text = load_function("handle_text_message", env)
+        postback = load_function("handle_postback", env)
+        event = SimpleNamespace(source=SimpleNamespace(type="user"), message=SimpleNamespace(text="服藥時間"),
+                                postback=SimpleNamespace(data="action=med_times"), reply_token="test")
+        text(event)
+        route.assert_called_with(event, command="服藥時間")
+        postback(event)
+        route.assert_called_with(event, command="服藥時間", data={"action":["med_times"]})
+        event.source.type = "group"
+        reply = Mock()
+        load_function("reply_med_reminder", dict(reply_text=reply))(event, command="服藥時間")
+        reply.assert_called_once()
+
     def test_medication_png_navigation(self):
         import importlib.util
         import sys
@@ -192,7 +247,7 @@ class MenuTest(unittest.TestCase):
         self.assertEqual(first[4]["action"]["richMenuAliasId"], menus["med_manage"]["alias"])
         self.assertEqual(second[5]["action"]["richMenuAliasId"], menus["my_medication"]["alias"])
         self.assertEqual([x["action"]["data"] for x in second[:5]], [
-            "action=elder_today_all", "action=med_enable", "action=med_disable",
+            "action=med_times", "action=med_enable", "action=med_disable",
             "action=elder_medicine_stop", "action=med_contacts"])
         for areas in (first,second):
             self.assertEqual(len(areas), 6)

@@ -8,7 +8,7 @@ from contextlib import closing
 import requests
 
 TZ = timezone(timedelta(hours=8))
-COMMANDS = {"開啟服藥提醒", "關閉服藥提醒", "服藥提醒狀態", "開啟未回報通知", "關閉未回報通知"}
+COMMANDS = {"服藥時間", "通知對象", "開啟服藥提醒", "關閉服藥提醒", "服藥提醒狀態", "開啟未回報通知", "關閉未回報通知"}
 OWNER = """
  FROM patients p JOIN app_users u ON u.id=p.linked_user_id
  JOIN roles r ON r.id=u.role_id
@@ -101,6 +101,8 @@ def settings(cur, line, command, now, data=None):
     cur.execute("SELECT contacts FROM med_reminder_settings WHERE patient=%s AND owner_id=%s",
                 (patient, owner))
     row = cur.fetchone()
+    if command == "確認關閉" and not row:
+        return "您的服藥提醒已關閉，原有用藥排程保留。", [("服藥時間", "action=med_times")]
     if command == "確認關閉":
         return "關閉後，本人及照護人員都不再收到服藥通知。原有排程與紀錄會保留。", [
             ("確認關閉", "action=med_disable_yes"), ("取消", "action=med_status")]
@@ -113,7 +115,7 @@ def settings(cur, line, command, now, data=None):
                 VALUES (%s,%s,%s) ON CONFLICT(patient) DO UPDATE SET
                 owner_id=excluded.owner_id,enabled_at=excluded.enabled_at,contacts='{}'""",
                         (patient, owner, now))
-        return ("服藥提醒已開啟，依既有排程通知。30 分鐘未回報會再提醒一次。"
+        return ("已儲存個人提醒偏好（開啟）。排程運作時，滿 30 分鐘未回報會再提醒一次。\n"
                 "輸入「服藥提醒狀態」查看通知設定。"), [("通知對象", "action=med_contacts")]
     if not row:
         return "目前未開啟服藥提醒。請先啟用個人提醒，再選擇通知對象。", [("開啟提醒", "action=med_enable")]
@@ -125,7 +127,7 @@ def settings(cur, line, command, now, data=None):
         ids = set(active) if command.startswith("開啟") else set()
         cur.execute("UPDATE med_reminder_settings SET contacts=%s WHERE patient=%s",
                     (sorted(ids), patient))
-    return (f"服藥提醒已開啟。未回報通知對象共 {len(ids)} 人。\n"
+    return (f"個人提醒偏好：開啟。未回報通知對象共 {len(ids)} 人。\n"
             "「開啟未回報通知」會授權目前所有已綁定家屬和看護在逾時 60 分鐘後收到姓名與時段。"
             "可輸入「關閉未回報通知」或「關閉服藥提醒」。"), []
 
@@ -203,12 +205,94 @@ def action(cur, line, data, now):
                 ("確認以上均已服用", f"action=med_slot&op=confirm&token={token}&check={digest}")]
 
 
+def timeline(cur, line, now):
+    """Read-only. Works before any reminder migration or opt-in."""
+    cur.execute("SELECT p.id::text"+OWNER+" AND u.line_user_id=%s", (line,))
+    patients = cur.fetchall()
+    if len(patients) != 1:
+        return "請先確認長者帳號只綁定一位有效患者。", []
+    today = now.astimezone(TZ).date()
+    cur.execute("""
+        WITH days AS (SELECT %s::date+i AS d FROM generate_series(0,7) i)
+        SELECT d, ms.schedule_time, count(*),
+               count(*) FILTER (WHERE last_log.status IN ('taken','late')),
+               count(*) FILTER (WHERE last_log.status IS NULL OR last_log.status='scheduled')
+        FROM days CROSS JOIN medications m
+        JOIN medication_schedules ms ON ms.medication_id=m.id
+        LEFT JOIN LATERAL (
+            SELECT l.status::text AS status FROM medication_logs l
+            WHERE l.patient_id=m.patient_id AND l.schedule_id=ms.id
+              AND l.scheduled_at >= (d::timestamp AT TIME ZONE 'Asia/Taipei')
+              AND l.scheduled_at < ((d+1)::timestamp AT TIME ZONE 'Asia/Taipei')
+            ORDER BY l.updated_at DESC NULLS LAST,l.id DESC LIMIT 1
+        ) last_log ON true
+        WHERE m.patient_id::text=%s AND m.is_active AND ms.is_active
+          AND ms.schedule_time IS NOT NULL AND extract(isodow FROM d)::int=ANY(ms.weekdays)
+          AND (ms.starts_on IS NULL OR ms.starts_on<=d) AND (ms.ends_on IS NULL OR ms.ends_on>=d)
+          AND (m.start_date IS NULL OR m.start_date<=d) AND (m.end_date IS NULL OR m.end_date>=d)
+        GROUP BY d,ms.schedule_time ORDER BY d,ms.schedule_time
+    """, (today, patients[0][0]))
+    lines = []
+    upcoming = None
+    for day, at, total, taken, pending in cur.fetchall():
+        moment = datetime.combine(day, at, tzinfo=TZ)
+        if moment >= now.replace(second=0, microsecond=0) and pending and upcoming is None:
+            upcoming = moment.strftime("今天 %H:%M" if day == today else "%m/%d %H:%M")
+        if day != today:
+            continue
+        status = []
+        if taken:
+            status.append(f"已服 {taken} 項")
+        if pending:
+            label = "未到時間" if moment > now else "尚未回報"
+            status.append(f"{label} {pending} 項")
+        if total > taken+pending:
+            status.append(f"其他紀錄 {total-taken-pending} 項")
+        lines.append(f"{at:%H:%M}　" + "、".join(status))
+    heading = f"服藥時間　{today:%m/%d}（台北時間）"
+    next_time = ("下一個時段：" + upcoming if upcoming else "今天剩餘時間及未來 7 天沒有待回報的排程。")
+    if len(lines)>65:
+        lines = lines[:65] + ["時段較多，請分餐次查詢。"]
+    return "\n".join([heading, next_time, ""] + (lines or ["今天沒有服藥排程。"]) +
+                     ["", "未回報不代表漏服。"]), [
+        ("今日全部", "action=elder_today_all"), ("提醒狀態", "action=med_status"),
+        ("開啟提醒", "action=med_enable"), ("關閉提醒", "action=med_disable"),
+        ("通知對象", "action=med_contacts")]
+
+
+def worker_status(cur, now):
+    cur.execute("SELECT to_regclass('med_reminder_worker') IS NOT NULL")
+    if cur.fetchone()[0]:
+        cur.execute("SELECT checked_at, failures FROM med_reminder_worker WHERE singleton")
+        row = cur.fetchone()
+        if row and timedelta(0) <= now-row[0] <= timedelta(minutes=15):
+            if row[1]:
+                return "排程近期有傳送失敗，請勿只依賴推播。"
+            return f"排程最近執行：{row[0].astimezone(TZ):%m/%d %H:%M}。"
+    return "尚未確認排程運作，請勿只依賴推播。"
+
+
+def dispatch(cur, line, command, now, data=None):
+    if command == "服藥時間":
+        return timeline(cur, line, now)
+    cur.execute("SELECT to_regclass('med_reminder_settings') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return "提醒設定尚未就緒，無法儲存或確認通知。請先查看服藥時間。", [
+            ("服藥時間", "action=med_times")]
+    if not command:
+        return action(cur, line, data, now)
+    text, buttons = settings(cur, line, command, now, data)
+    if command in {"開啟服藥提醒", "服藥提醒狀態", "通知對象", "開啟未回報通知", "關閉未回報通知"}:
+        text += "\n" + worker_status(cur, now)
+    if not buttons:
+        buttons = [("服藥時間", "action=med_times")]
+    return text, buttons
+
+
 def handle(connect, line, command=None, data=None):
     now = datetime.now(TZ)
     with closing(connect()) as db, db, db.cursor() as cur:
-        if command:
-            return settings(cur, line, command, now, data)
-        return action(cur, line, data, now)
+        return dispatch(cur, line, command, now, data)
 
 
 def targets(cur, token, now):
@@ -294,11 +378,19 @@ def run(db, send=push, clock=lambda: datetime.now(TZ)):
                         cur.execute("UPDATE med_reminder_delivery SET accepted_at=%s WHERE retry_key=%s",
                                     (clock(), job[0]))
                     stats["accepted" if accepted else "failed"] += 1
+        with db:
+            cur.execute("SELECT to_regclass('med_reminder_worker') IS NOT NULL")
+            if cur.fetchone()[0]:
+                cur.execute("""INSERT INTO med_reminder_worker(singleton,checked_at,failures)
+                    VALUES (TRUE,%s,%s) ON CONFLICT(singleton) DO UPDATE SET
+                    checked_at=excluded.checked_at, failures=excluded.failures
+                    WHERE med_reminder_worker.checked_at<=excluded.checked_at""",
+                    (clock(), stats["failed"]))
     return stats
 
 
 def main():
-    if os.getenv("MED_REMINDERS_ENABLED") != "true":
+    if os.getenv("MED_REMINDERS_ENABLED", "").strip().lower() != "true":
         print("Medication reminders disabled")
         return 0
     import psycopg2

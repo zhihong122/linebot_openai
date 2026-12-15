@@ -25,4 +25,9 @@ CREATE TABLE IF NOT EXISTS med_reminder_delivery (
 CREATE INDEX IF NOT EXISTS med_reminder_due ON med_reminder_slots(due);
 CREATE INDEX IF NOT EXISTS med_reminder_logs_by_slot ON medication_logs
     (patient_id,schedule_id,scheduled_local_date);
+CREATE TABLE IF NOT EXISTS med_reminder_worker (
+    singleton boolean PRIMARY KEY CHECK (singleton),
+    checked_at timestamptz NOT NULL,
+    failures integer NOT NULL
+);
 COMMIT;
