@@ -15,6 +15,9 @@ from urllib.parse import parse_qs
 import requests
 from Health_Adapter.Google_Health_Adapter.google_health import register_google_health, HealthError
 from Health_Adapter.Apple_Health_Adapter.apple_health import register_apple_health
+from Health_Adapter import health_store
+from Health_Adapter import timeline as health_timeline
+from Health_Adapter.health_store import HealthDataError
 from openai import OpenAI
 from medications import reminders
 from medications.medication_analyzer import analyze_medication_image
@@ -311,6 +314,8 @@ def init_database():
         )
         if rag_enabled():
             rag_memory.migrate(cursor)
+        # 健康量測、上傳金鑰雜湊與就診時間線連結。
+        health_store.migrate(cursor)
         connection.commit()
 
     finally:
@@ -5391,6 +5396,7 @@ REPORT_ACTIONS = {
     "family_report_30days": ("30天紀錄", 30),
     "family_report_abnormal": ("異常統計", None),
     "family_report_summary": ("匯出摘要", 30),
+    "family_report_health_key": ("健康上傳金鑰", None),
 }
 
 
@@ -5718,11 +5724,154 @@ def handle_report_selected_patient(event, user_id, action, patient):
     if action == "family_report_summary":
         reply_text(
             event.reply_token,
-            patient_medical_summary_text(patient),
+            # 連結放前面，摘要過長被截斷時才不會遺失。
+            timeline_link_text(event, user_id, patient)
+            + "\n\n" + patient_medical_summary_text(patient),
         )
         return True
 
+    if action == "family_report_health_key":
+        reply_text(event.reply_token, health_key_text(event, patient["patient_id"]))
+        return True
+
     return False
+
+
+# =========================================================
+# 健康資料：就診時間線、上傳金鑰、手動輸入
+# =========================================================
+
+def public_base_url():
+    for name in ("PUBLIC_BASE_URL", "RENDER_EXTERNAL_URL", "GOOGLE_HEALTH_PUBLIC_URL"):
+        value = os.getenv(name, "").strip().rstrip("/")
+        if value.startswith("https://"):
+            return value
+    return None
+
+
+def is_private_chat(event):
+    return getattr(getattr(event, "source", None), "type", None) == "user"
+
+
+def timeline_link_text(event, line_user_id, patient):
+    if not is_private_chat(event):
+        return "就診時間線含健康資料，請在 Bot 私人聊天室按「匯出摘要」取得連結。"
+    base = public_base_url()
+    if not base:
+        return "（尚未設定 PUBLIC_BASE_URL，無法產生就診時間線連結。）"
+    user = get_user(line_user_id)
+    connection = get_db_connection()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                token = health_timeline.create_link(
+                    cursor, patient["patient_id"], user["id"] if user else None)
+    finally:
+        connection.close()
+    return (
+        f"就診時間線（近 {health_timeline.DEFAULT_DAYS} 天服藥、不舒服回報與心率、血氧、血壓）："
+        f"\n{base}/health/timeline/{token}\n"
+        f"連結 {health_timeline.LINK_HOURS} 小時內有效，看診時直接打開給醫師看，"
+        "或用瀏覽器列印存成 PDF。請勿轉傳給其他人。"
+    )
+
+
+def health_key_text(event, patient_id):
+    if not is_private_chat(event):
+        return "上傳金鑰只能在 Bot 私人聊天室產生。"
+    connection = get_db_connection()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                key = health_store.issue_api_key(cursor, patient_id)
+    finally:
+        connection.close()
+    base = public_base_url() or "https://<你的服務網址>"
+    return (
+        "新的健康資料上傳金鑰（只顯示這一次，舊金鑰已失效）：\n"
+        f"{key}\n\n"
+        f"上傳網址：{base}/api/health/apple/batch\n"
+        "Header 名稱：X-Health-API-Key\n"
+        "請填入 iPhone 的 HealthWear App 或「捷徑」，不要轉傳或截圖分享。"
+    )
+
+
+def handle_health_key_command(event, user):
+    role = (user.get("role") or "").lower()
+    line_user_id = get_user_id(event)
+    if not is_private_chat(event):
+        reply_text(event.reply_token, "上傳金鑰只能在 Bot 私人聊天室產生。")
+    elif role == "family":
+        family = ensure_family_admin(line_user_id)
+        send_report_patient_selection(event, line_user_id, "family_report_health_key", family["id"])
+    elif role in {"elderly", "elder", "patient"}:
+        patient = get_elder_patient_by_line_user_id(line_user_id)
+        reply_text(event.reply_token, health_key_text(event, patient["patient_id"]))
+    else:
+        reply_text(event.reply_token, "請由家屬或長者本人產生上傳金鑰。")
+    return True
+
+
+VITAL_LABELS = {"bp_systolic": "收縮壓", "bp_diastolic": "舒張壓",
+                "heart_rate": "脈搏", "blood_glucose": "血糖"}
+
+
+def resolve_vital_patient(event, user, patient_name):
+    """回傳 (patient_id, 顯示名稱) 或 (None, 錯誤訊息)。"""
+    role = (user.get("role") or "").lower()
+    line_user_id = get_user_id(event)
+    if role in {"elderly", "elder", "patient"}:
+        patient = get_elder_patient_by_line_user_id(line_user_id)
+        return patient["patient_id"], patient["patient_name"]
+    if role == "caregiver":
+        patient = get_selected_caregiver_patient(line_user_id, required=False)
+        if not patient:
+            return None, "Please select a patient first. 請先選擇長者。"
+        return patient["patient_id"], patient["patient_name"]
+    if role == "family":
+        patients = list_family_patients(ensure_family_admin(line_user_id)["id"])
+        if patient_name:
+            patients = [p for p in patients if p["display_name"] == patient_name]
+        if len(patients) == 1:
+            return patients[0]["patient_id"], patients[0]["display_name"]
+        if not patients:
+            return None, "找不到這位長者，請確認姓名與家庭管理中的名稱相同。"
+        names = "、".join(p["display_name"] for p in patients[:8])
+        return None, f"家庭中有多位長者，請在最後加上姓名，例如：血壓 130/80 {patients[0]['display_name']}\n（{names}）"
+    return None, "目前身份無法輸入量測資料。"
+
+
+def handle_manual_vital(event, user, user_text):
+    try:
+        parsed = health_store.parse_manual_entry(user_text)
+    except HealthDataError as error:
+        # 正在輸入其他內容（例如不舒服的說明）時，不攔截像「血壓 偏高」這類文字。
+        if get_operation_state(get_user_id(event)):
+            return False
+        reply_text(event.reply_token, str(error))
+        return True
+    if not parsed:
+        return False
+    readings, patient_name = parsed
+    patient_id, name = resolve_vital_patient(event, user, patient_name)
+    if not patient_id:
+        reply_text(event.reply_token, name)
+        return True
+    connection = get_db_connection()
+    try:
+        with connection:
+            with connection.cursor() as cursor:
+                moment = health_store.save_manual_entry(
+                    cursor, patient_id, readings, entered_by=user.get("id"))
+    finally:
+        connection.close()
+    values = "、".join(f"{VITAL_LABELS[metric]} {value:.0f}" for metric, value in readings)
+    reply_text(
+        event.reply_token,
+        f"已記錄 {name} {moment.astimezone(TAIPEI_TZ):%m/%d %H:%M}：{values}。"
+        "\n會出現在「匯出摘要」的就診時間線。系統不判斷數值是否正常，有疑慮請詢問醫師。",
+    )
+    return True
 
 
 def handle_family_report_postback(event, action, params):
@@ -6283,6 +6432,12 @@ apple_health = register_apple_health(
     get_db_connection,
 )
 
+health_timeline.register_timeline(
+    app,
+    get_db_connection,
+    refresh=google_health.sync_patient if google_health else None,
+)
+
 
 @app.route("/", methods=["GET"])
 def home():
@@ -6441,7 +6596,7 @@ def handle_text_message(event):
         if user_text in reminders.COMMANDS or user_text == "確認關閉":
             return reply_med_reminder(event, command=user_text)
 
-        if user_text in {"連結 Google Health", "健康連結狀態", "同步健康步數", "解除 Google Health"}:
+        if user_text in {"連結 Google Health", "健康連結狀態", "同步健康資料", "同步健康步數", "解除 Google Health"}:
             if getattr(event.source, "type", None) != "user":
                 reply_text(event.reply_token, "請在 Bot 私人聊天室操作健康資料連結。")
                 return
@@ -6453,7 +6608,7 @@ def handle_text_message(event):
                     result = "請用外部瀏覽器開啟以下連結（10 分鐘有效、僅能使用一次）。請勿轉傳，請登入你自己的 Google Health 帳號：\n" + google_health.issue_link(user["id"])
                 elif user_text == "健康連結狀態":
                     result = google_health.status(user["id"])
-                elif user_text == "同步健康步數":
+                elif user_text in {"同步健康資料", "同步健康步數"}:
                     result = google_health.sync(user["id"])
                 else:
                     result = google_health.disconnect(user["id"])
@@ -6463,6 +6618,12 @@ def handle_text_message(event):
             except Exception:
                 app.logger.error("Google Health command failed")
                 reply_text(event.reply_token, "健康資料操作未完成，請稍後再試或檢查部署設定。")
+            return
+
+        if user and user_text == "健康上傳金鑰":
+            return handle_health_key_command(event, user)
+
+        if user and handle_manual_vital(event, user, user_text):
             return
 
         if user_text == "取消" and user_id:

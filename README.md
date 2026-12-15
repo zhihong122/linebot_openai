@@ -38,7 +38,7 @@ RAG/
   eval_identity_selfmatch.py 藥品比對自我評估
 roles/                      角色與管理者切換
 Richmenu/                   Rich Menu 建立與發布
-Health_Adapter/             Google Health、Apple Health 介接
+Health_Adapter/             Google Health、Apple Health 介接、健康量測儲存與就診時間線
 docs/                       各功能的規格、部署與回滾
 tests/                      unittest，依功能分資料夾
 ```
@@ -95,7 +95,7 @@ tests/                      unittest，依功能分資料夾
 - OpenAI：`OPENAI_API_KEY`、`MEDICATION_VISION_MODEL`
 - 問答模型：`RAG_CHAT_BASE_URL`、`RAG_CHAT_API_KEY`、`RAG_CHAT_MODEL`、`RAG_CHAT_TIMEOUT`、`RAG_CHAT_MAX_TOKENS`、`RAG_CHAT_CONTEXT_TOKENS`、`RAG_CHAT_KEEP_ALIVE`、`CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET`
 - RAG 開關與參數：`RAG_ENABLED`、`RAG_MEDICATION_ENABLED`、`RAG_MEDICATION_PRECOMPUTED`、`RAG_QA_EVIDENCE_CHARS`、`RAG_TOP_K`、`RAG_MAX_EVIDENCE_CHARS`、`RAG_ENABLE_EMBEDDINGS`、`RAG_EMBEDDING_MODEL`、`RAG_EMBEDDING_DIM`、`RAG_SHOW_TIMING`、`RAG_PERFORMANCE_DB_ENABLED`
-- 其他功能：`MED_REMINDERS_ENABLED`、`MASTER_ROLE_SWITCH_ENABLED`、`MASTER_LINE_USER_IDS`、`GOOGLE_HEALTH_*`
+- 其他功能：`MED_REMINDERS_ENABLED`、`MASTER_ROLE_SWITCH_ENABLED`、`MASTER_LINE_USER_IDS`、`GOOGLE_HEALTH_*`、`PUBLIC_BASE_URL`
 
 ## 測試
 
@@ -109,6 +109,7 @@ python -m unittest discover -s tests -t .
 - `MED_TEST_DSN`：業務資料表（提醒、藥袋點選）
 - `RAG_MEMORY_TEST_DSN`：問答記憶
 - `RAG_TEST_DSN`：仿單檢索排序（需要 pgvector）
+- `HEALTH_TEST_DSN`：健康量測、上傳金鑰、就診時間線
 
 測試沒跑過之前，不能認定改動是正確的。
 
@@ -164,7 +165,7 @@ python -m RAG.eval_identity_selfmatch
 - 長者選藥在有多個候選時不會列出讓長者點選，只會保持「未確認」；處方藥名只有學名時屬於這種情況。
 - 線上仿單資料庫中，各藥品「食物／酒精注意」欄位的完整度尚未逐筆檢查；倉庫內 CSV 約 47% 是空的或佔位文字。
 - 同成分、同含量、同劑型的多家廠商，是否改成選仿單最完整的一份當證據，尚未決定。
-- `Health_Adapter/` 的路由驗證與各 handler 的權限檢查尚未完整審查。
+- `Health_Adapter/`：上傳金鑰已改存雜湊、Apple 端點已補輸入驗證與錯誤遮蔽；Google Health 心率與血氧的 API 呼叫尚未用真實帳號驗證，見 [`docs/HEALTH_TIMELINE.md`](docs/HEALTH_TIMELINE.md)。
 
 ## 其他文件
 
@@ -172,4 +173,5 @@ python -m RAG.eval_identity_selfmatch
 - [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)：問答記憶、測試、部署與回滾
 - [`docs/MEDICATION_REMINDERS.md`](docs/MEDICATION_REMINDERS.md)：服藥提醒
 - [`docs/MASTER_ROLE_SWITCH.md`](docs/MASTER_ROLE_SWITCH.md)：管理者身份切換
+- [`docs/HEALTH_TIMELINE.md`](docs/HEALTH_TIMELINE.md)：穿戴資料、手動量測與就診時間線
 - [`RAG/V2.md`](RAG/V2.md)：藥袋補充的預先審核摘要路徑

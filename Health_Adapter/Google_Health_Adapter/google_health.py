@@ -15,8 +15,15 @@ import requests
 from cryptography.fernet import Fernet
 from flask import Blueprint, make_response, redirect, request
 
-SCOPE = 'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly'
+from Health_Adapter import health_store
+
+ACTIVITY_SCOPE = 'https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly'
+METRICS_SCOPE = 'https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly'
+SCOPES = (ACTIVITY_SCOPE, METRICS_SCOPE)
+SCOPE = ACTIVITY_SCOPE  # 舊名稱
 API = 'https://health.googleapis.com/v4/users/me'
+SYNC_DAYS = 7
+HEART_RATE_WINDOW = '300s'
 
 
 class HealthError(Exception):
@@ -59,6 +66,65 @@ def normalize_steps(points, user_id):
             'interval': interval, 'raw': point,
         })
     return result
+
+
+def _time(value):
+    moment = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    if moment.tzinfo is None:
+        raise ValueError()
+    return moment
+
+
+def heart_rate_records(rollups, patient_id):
+    """rollUp 每 5 分鐘一筆：平均值存成 heart_rate，最小／最大值留在 raw_data。"""
+    records = []
+    for point in rollups:
+        value = point.get('heartRate')
+        if not value or value.get('beatsPerMinuteAvg') is None:
+            continue
+        try:
+            start = _time(point['startTime'])
+            records.append(health_store.make_record(
+                patient_id, 'google_health_api', 'heart_rate',
+                round(float(value['beatsPerMinuteAvg']), 1), start,
+                raw={'window_end': point.get('endTime'),
+                     'min': value.get('beatsPerMinuteMin'),
+                     'max': value.get('beatsPerMinuteMax')}))
+        except (KeyError, ValueError, TypeError, health_store.HealthDataError):
+            raise HealthError('Google 回傳了無效的心率資料，未儲存本次同步。') from None
+    return records
+
+
+def spo2_records(points, patient_id):
+    records = []
+    for point in points:
+        value = point.get('oxygenSaturation')
+        try:
+            sample = value['sampleTime']['physicalTime']
+            source = point.get('dataSource') or {}
+            device = source.get('device') or {}
+            records.append(health_store.make_record(
+                patient_id, 'google_health_api', 'spo2', value['percentage'], sample,
+                unit='%', manufacturer=device.get('manufacturer'),
+                model=device.get('model') or device.get('displayName'),
+                raw={'recordingMethod': source.get('recordingMethod')},
+                external_id=point.get('name')))
+        except (KeyError, TypeError, health_store.HealthDataError):
+            raise HealthError('Google 回傳了無效的血氧資料，未儲存本次同步。') from None
+    return records
+
+
+def step_records(points, patient_id):
+    records = []
+    for item in normalize_steps(points, patient_id):
+        try:
+            records.append(health_store.make_record(
+                patient_id, 'google_health_api', 'steps', item['value'], item['timestamp'],
+                manufacturer=item['manufacturer'], model=item['model'],
+                raw={'endTime': item['endTime']}, external_id=item['recordId']))
+        except health_store.HealthDataError:
+            raise HealthError('Google 回傳了無效的步數紀錄，未儲存本次同步。') from None
+    return records
 
 
 class GoogleHealth:
@@ -105,14 +171,18 @@ class GoogleHealth:
         except (requests.RequestException, ValueError):
             raise HealthError('Google 授權服務暫時無法連線，請稍後再試。') from None
 
-    def get(self, path, token, params=None):
+    def get(self, path, token, params=None, body=None):
         try:
-            response = requests.get(API + path, params=params,
-                headers={'Authorization': 'Bearer ' + token}, timeout=(5, 25))
+            if body is None:
+                response = requests.get(API + path, params=params,
+                    headers={'Authorization': 'Bearer ' + token}, timeout=(5, 25))
+            else:
+                response = requests.post(API + path, json=body,
+                    headers={'Authorization': 'Bearer ' + token}, timeout=(5, 25))
             if response.status_code == 400 and path == '/identity':
                 raise HealthError('請先在 Google Health 手機 App 登入同一個 Google 帳號，再重新連結。')
             if response.status_code in (401, 403):
-                raise HealthError('Google 權限不足或授權失效，請重新連結並同意步數讀取。')
+                raise HealthError('Google 權限不足或授權失效，請重新連結並同意活動與健康指標讀取。')
             if response.status_code != 200:
                 raise HealthError('Google 資料查詢暫時失敗，請稍後再試。')
             return response.json()
@@ -149,7 +219,7 @@ class GoogleHealth:
                 VALUES (%s,%s,%s,now()+interval '10 minutes')''', (digest(state), digest(browser), row[0]))
         response = redirect('https://accounts.google.com/o/oauth2/v2/auth?' + urlencode({
             'client_id': self.client_id, 'redirect_uri': self.callback_uri,
-            'response_type': 'code', 'scope': SCOPE, 'access_type': 'offline',
+            'response_type': 'code', 'scope': ' '.join(SCOPES), 'access_type': 'offline',
             'prompt': 'consent', 'state': state,
         }))
         response.set_cookie('gh_browser', browser, max_age=600, secure=True,
@@ -174,8 +244,9 @@ class GoogleHealth:
         try:
             tokens = self.oauth({'grant_type': 'authorization_code',
                 'code': request.args['code'], 'redirect_uri': self.callback_uri})
-            if SCOPE not in tokens.get('scope', '').split() or not tokens.get('refresh_token'):
-                raise HealthError('未取得完整步數授權，請重新連結並勾選讀取權限。')
+            granted = tokens.get('scope', '').split()
+            if any(scope not in granted for scope in SCOPES) or not tokens.get('refresh_token'):
+                raise HealthError('未取得完整授權，請重新連結並勾選「活動」與「健康指標」讀取權限。')
             identity = self.get('/identity', tokens['access_token'])
             health_id = identity.get('healthUserId')
             if not health_id:
@@ -185,6 +256,8 @@ class GoogleHealth:
                 cur.execute('SELECT id FROM app_users WHERE id=%s AND is_active=TRUE FOR UPDATE', (row[0],))
                 if not cur.fetchone():
                     raise HealthError('LINE 使用者帳戶未啟用。')
+                if not self.patient_for_user(cur, row[0]):
+                    raise HealthError('請用長者本人的 LINE 帳號連結，資料才會記到長者名下。')
                 cur.execute('SELECT user_id FROM google_health_accounts WHERE health_user_id=%s', (health_id,))
                 existing = cur.fetchone()
                 if existing and str(existing[0]) != str(row[0]):
@@ -201,7 +274,7 @@ class GoogleHealth:
                     expires_at=EXCLUDED.expires_at,scope=EXCLUDED.scope,updated_at=now()''',
                     (row[0], health_id, self.encrypt(tokens['refresh_token']),
                      self.encrypt(tokens['access_token']), datetime.now(timezone.utc)+timedelta(seconds=int(tokens.get('expires_in',3600))), tokens['scope']))
-            response = self.page('Google Health 已連結。請回 LINE 私人聊天室輸入「同步健康步數」。')
+            response = self.page('Google Health 已連結。請回 LINE 私人聊天室輸入「同步健康資料」。')
             response.delete_cookie('gh_browser', path='/google-health', secure=True, httponly=True, samesite='Lax')
             return response
         except HealthError as error:
@@ -211,26 +284,64 @@ class GoogleHealth:
             self.app.logger.error('Google Health callback failed')
             return self.page('連結未完成，請稍後從 LINE 重新連結。', 500)
 
+    @staticmethod
+    def patient_for_user(cur, user_id):
+        cur.execute('''SELECT id FROM patients WHERE linked_user_id=%s AND is_active=TRUE
+            ORDER BY updated_at DESC NULLS LAST LIMIT 1''', (user_id,))
+        row = cur.fetchone()
+        return row[0] if row else None
+
     def status(self, user_id):
         with self.transaction() as cur:
-            cur.execute('SELECT updated_at FROM google_health_accounts WHERE user_id=%s', (user_id,))
+            cur.execute('SELECT updated_at,scope FROM google_health_accounts WHERE user_id=%s', (user_id,))
             linked = cur.fetchone()
-            cur.execute('SELECT fetched_at,jsonb_array_length(payload) FROM google_health_step_snapshots WHERE user_id=%s', (user_id,))
-            snapshot = cur.fetchone()
+            patient_id = self.patient_for_user(cur, user_id)
+            last = None
+            if patient_id:
+                cur.execute('''SELECT max(COALESCE(updated_at,created_at)) FROM health_measurements
+                    WHERE patient_id=%s AND source='google_health_api' ''', (patient_id,))
+                last = cur.fetchone()[0]
         if not linked:
             return '尚未連結。請輸入「連結 Google Health」。'
-        if not snapshot:
-            return '已連結 Google Health，尚未同步步數。'
-        return f'已連結；最近同步：{snapshot[0].isoformat()}，{snapshot[1]} 筆區間紀錄。'
+        if METRICS_SCOPE not in (linked[1] or '').split():
+            return '已連結，但只有步數權限。請先「解除 Google Health」再重新連結，才能讀取心率與血氧。'
+        if not last:
+            return '已連結 Google Health，尚未同步。請輸入「同步健康資料」。'
+        return f'已連結；最近同步：{last.astimezone(health_store.TAIPEI_TZ):%Y-%m-%d %H:%M}。'
+
+    def _fetch_pages(self, path, access, params=None, body=None, key='dataPoints'):
+        points, seen = [], set()
+        params = dict(params or {})
+        body = dict(body) if body is not None else None
+        for _ in range(100):
+            data = self.get(path, access, params if body is None else None, body)
+            points.extend(data.get(key, []))
+            token = data.get('nextPageToken')
+            if not token:
+                return points
+            if token in seen:
+                raise HealthError('Google 分頁資料異常，本次同步未儲存。')
+            seen.add(token)
+            if body is None:
+                params['pageToken'] = token
+            else:
+                body['pageToken'] = token
+        raise HealthError('資料超過單次同步上限，本次同步未儲存。')
 
     def sync(self, user_id):
+        """讀最近 7 天的步數、心率（每 5 分鐘平均）與血氧，寫進 health_measurements。"""
         # Row lock serializes refresh/sync against disconnect and reconnect.
         with self.transaction() as cur:
-            cur.execute('''SELECT health_user_id,refresh_token_cipher,access_token_cipher,expires_at
+            cur.execute('''SELECT health_user_id,refresh_token_cipher,access_token_cipher,expires_at,scope
                 FROM google_health_accounts WHERE user_id=%s FOR UPDATE''', (user_id,))
             row = cur.fetchone()
             if not row:
                 raise HealthError('尚未連結。請先輸入「連結 Google Health」。')
+            if METRICS_SCOPE not in (row[4] or '').split():
+                raise HealthError('目前只有步數權限。請先「解除 Google Health」再重新連結，才能讀取心率與血氧。')
+            patient_id = self.patient_for_user(cur, user_id)
+            if not patient_id:
+                raise HealthError('這個 LINE 帳號沒有對應的長者資料，請由長者本人連結。')
             access = self.decrypt(row[2])
             if row[3] <= datetime.now(timezone.utc)+timedelta(seconds=60):
                 tokens = self.oauth({'grant_type':'refresh_token', 'refresh_token':self.decrypt(row[1])})
@@ -239,37 +350,51 @@ class GoogleHealth:
                     refresh_token_cipher=%s, expires_at=%s,updated_at=now() WHERE user_id=%s''',
                     (self.encrypt(access), self.encrypt(tokens['refresh_token']) if tokens.get('refresh_token') else row[1],
                      datetime.now(timezone.utc)+timedelta(seconds=int(tokens.get('expires_in',3600))),user_id))
-            end = datetime.now(timezone.utc)
-            start = end-timedelta(days=7)
-            params = {'pageSize':1000, 'filter':f'steps.interval.start_time >= "{start.isoformat()}" AND steps.interval.start_time < "{end.isoformat()}"'}
-            points, seen = [], set()
-            for _ in range(100):
-                data = self.get('/dataTypes/steps/dataPoints:reconcile', access, params)
-                points.extend(data.get('dataPoints', []))
-                token = data.get('nextPageToken')
-                if not token:
-                    break
-                if token in seen:
-                    raise HealthError('Google 分頁資料異常，本次同步未儲存。')
-                seen.add(token)
-                params['pageToken'] = token
-            else:
-                raise HealthError('資料超過單次同步上限，本次同步未儲存。')
-            records = normalize_steps(points, user_id)
-            # Replace complete rolling snapshot, avoiding stale reconciled intervals.
-            # Empty successful responses replace old snapshots too.
-            cur.execute('''INSERT INTO google_health_step_snapshots
-                (user_id,health_user_id,window_start,window_end,payload,fetched_at)
-                VALUES (%s,%s,%s,%s,%s::jsonb,now()) ON CONFLICT(user_id) DO UPDATE SET
-                health_user_id=EXCLUDED.health_user_id,window_start=EXCLUDED.window_start,
-                window_end=EXCLUDED.window_end,payload=EXCLUDED.payload,fetched_at=now()''',
-                (user_id,row[0],start,end,json.dumps(records)))
-        return f'同步完成：最近 7 天查詢範圍取得 {len(records)} 筆步數區間。這是紀錄筆數，並非總步數。'
+            end = datetime.now(timezone.utc).replace(microsecond=0)
+            start = end-timedelta(days=SYNC_DAYS)
+            def between(field):
+                return f'{field} >= "{start.isoformat()}" AND {field} < "{end.isoformat()}"'
+            steps = self._fetch_pages('/dataTypes/steps/dataPoints:reconcile', access, {
+                'pageSize': 1000, 'filter': between('steps.interval.start_time')})
+            spo2 = self._fetch_pages('/dataTypes/oxygen-saturation/dataPoints:reconcile', access, {
+                'pageSize': 1000, 'filter': between('oxygen_saturation.sample_time.physical_time')})
+            heart = self._fetch_pages('/dataTypes/heart-rate/dataPoints:rollUp', access, body={
+                'range': {'startTime': start.isoformat().replace('+00:00', 'Z'),
+                          'endTime': end.isoformat().replace('+00:00', 'Z')},
+                'windowSize': HEART_RATE_WINDOW, 'pageSize': 10000}, key='rollupDataPoints')
+            records = (step_records(steps, patient_id) + spo2_records(spo2, patient_id)
+                       + heart_rate_records(heart, patient_id))
+            health_store.save_records(cur, records)
+        counts = {}
+        for record in records:
+            counts[record['metric']] = counts.get(record['metric'], 0) + 1
+        names = {'heart_rate': '心率（5 分鐘平均）', 'spo2': '血氧', 'steps': '步數區間'}
+        detail = '、'.join(f'{names[k]} {v} 筆' for k, v in counts.items()) or '沒有新資料'
+        return f'同步完成（最近 {SYNC_DAYS} 天）：{detail}。'
+
+    def sync_patient(self, patient_id):
+        """匯出時間線前盡力同步；長者沒連結或同步失敗都不影響匯出。"""
+        with self.transaction() as cur:
+            cur.execute('''SELECT a.user_id FROM google_health_accounts a
+                JOIN patients p ON p.linked_user_id=a.user_id
+                WHERE p.id=%s AND p.is_active=TRUE''', (patient_id,))
+            row = cur.fetchone()
+        if not row:
+            return None
+        try:
+            return self.sync(row[0])
+        except Exception:
+            self.app.logger.warning('Google Health sync before export failed')
+            return None
 
     def disconnect(self, user_id):
         with self.transaction() as cur:
             cur.execute('SELECT refresh_token_cipher FROM google_health_accounts WHERE user_id=%s FOR UPDATE', (user_id,))
             row = cur.fetchone()
+            patient_id = self.patient_for_user(cur, user_id)
+            if patient_id:
+                cur.execute("DELETE FROM health_measurements WHERE patient_id=%s AND source='google_health_api'",
+                            (patient_id,))
             cur.execute('DELETE FROM google_health_step_snapshots WHERE user_id=%s', (user_id,))
             cur.execute('DELETE FROM google_health_oauth_states WHERE user_id=%s', (user_id,))
             cur.execute('DELETE FROM google_health_oauth_tickets WHERE user_id=%s', (user_id,))
@@ -282,7 +407,7 @@ class GoogleHealth:
                 revoked = response.status_code == 200
             except Exception:
                 revoked = False
-        return '已移除本系統的連結與步數快照。' + ('' if revoked else ' Google 端撤銷未確認，請至 Google 帳號的第三方連結手動撤銷。')
+        return '已移除本系統的連結，以及從 Google 同步來的健康資料。' + ('' if revoked else ' Google 端撤銷未確認，請至 Google 帳號的第三方連結手動撤銷。')
 
 
 def register_google_health(app, db):
