@@ -313,8 +313,14 @@ def init_database():
         )
         if rag_enabled():
             rag_memory.migrate(cursor)
-        # 健康量測、上傳金鑰雜湊與就診時間線連結。
-        health_store.migrate(cursor)
+        # 健康量測、上傳金鑰雜湊與就診時間線連結。失敗時只停用健康功能，不影響 Bot 啟動。
+        cursor.execute("SAVEPOINT health_migration")
+        try:
+            health_store.migrate(cursor)
+            cursor.execute("RELEASE SAVEPOINT health_migration")
+        except Exception:
+            cursor.execute("ROLLBACK TO SAVEPOINT health_migration")
+            app.logger.error("Health migration failed; health timeline disabled until fixed")
         connection.commit()
 
     finally:
