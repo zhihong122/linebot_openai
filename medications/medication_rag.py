@@ -210,6 +210,11 @@ def enrich_medication_result(result, *, metrics=None):
                     section = _fill_precomputed(missing, lookup["summary"], metadata)
                     if metrics is not None and metadata["supplemented_fields"]:
                         metrics.data["summary_used"] = True
+                elif lookup["identity_match"].get("reason") == "review_required":
+                    metadata["status"] = "not_found"
+                    labels = {"trade_name": "商品名", "name_zh": "中文名", "manufacturer": "廠牌"}
+                    fields_to_check = "、".join(labels[k] for k in lookup["identity_match"]["conflicting_fields"])
+                    section = f"RAG 補充：找到相同成分、含量及劑型的候選藥品，但{fields_to_check}不符。請核對藥袋，暫未補充。"
                 elif not sources:
                     if lookup["identity_match"]["status"] == "matched":
                         metadata["status"] = "no_supplement"
