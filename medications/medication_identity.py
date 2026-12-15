@@ -247,3 +247,107 @@ def resolve_medication(observed, candidates, *, allow_partial=False):
             'license_number': candidate.get('license_number'),
             'name_zh': candidate.get('name_zh'), 'name_en': candidate.get('name_en')}
 
+
+
+def _bag_ingredients(value):
+    text = STRENGTH_RE.sub(' ', clean(value))
+    return _ingredient_tokens(value) | set(re.findall(r'[\u3400-\u9fff]+', text))
+
+
+def ingredient_pattern(observed):
+    """Use one selective token for recall. Validate ALL ingredients in Python."""
+    tokens = _bag_ingredients(observed.get('ingredient'))
+    return name_pattern(max(tokens, key=lambda t: (len(t), t))) if tokens else None
+
+
+def bag_identity(observed):
+    """Recover omitted labels without overwriting explicit evidence."""
+    result = dict(observed)
+    names = ' '.join(str(result.get(k) or '') for k in ('trade_name', 'name_zh'))
+    values = strengths(names)
+    explicit = strengths(result.get('strength'))
+    conflicts = list(result.get('conflicting_fields', []))
+    if ';' in clean(result.get('strength')):
+        return result
+    if len(values) > 1 or (values and explicit and values != explicit):
+        conflicts.append('strength')
+    elif values and not present(result.get('strength')):
+        match = STRENGTH_RE.search(clean(names))
+        # Do not turn an unsupported concentration or combination into a mass.
+        if match and not clean(names)[match.end():].lstrip().startswith('/'):
+            result['strength'] = match[0]
+    forms, release = dosage_form(names)
+    given, modifiers = dosage_form(result.get('dosage_form'))
+    if len(forms | given) > 1 or (release and modifiers and release != modifiers):
+        conflicts.append('dosage_form')
+    if (forms or release) and not present(result.get('dosage_form')):
+        result['dosage_form'] = names
+    if conflicts:
+        result['conflicting_fields'] = conflicts
+    return result
+
+
+def generic_match(observed, candidates):
+    """Only a unique product may supply a leaflet. Never use SQL rank as proof."""
+    observed = bag_identity(observed)
+    wanted = _bag_ingredients(observed.get('ingredient'))
+    dose = strengths(observed.get('strength'))
+    form = dosage_form(observed.get('dosage_form'))
+    license_no = license_key(observed.get('license_number'))
+    hits = {}
+    if observed.get('conflicting_fields'):
+        return dict(status='not_found', candidate_ids=[], reason='conflicting_fields')
+    for c in candidates:
+        if not wanted or wanted != _bag_ingredients(c.get('ingredient')):
+            continue
+        if license_no and license_no != license_key(c.get('license_number')):
+            continue
+        if present(observed.get('package_size')) and present(c.get('package_size')) and (
+                clean(observed['package_size']) != clean(c['package_size'])):
+            continue
+        names = ' '.join(str(c.get(k) or '') for k in ('name_en', 'name_zh'))
+        source = c.get('strength') or (names if strengths(names) else c.get('ingredient'))
+        expected = strengths(source)
+        if any('/' in STRENGTH_RE.sub('', clean(v)) for v in (source, observed.get('strength'))):
+            continue
+        expected_form = dosage_form(c.get('dosage_form') or names)
+        if dosage_form(names)[1] - form[1]:
+            continue
+        if len(dose) != 1 or dose != expected or any(n in ('0', 'invalid') for n, _ in dose):
+            continue
+        if any(dosage_form(observed.get(k))[1] - form[1] for k in ('trade_name', 'name_zh')):
+            continue
+        if len(form[0]) != 1 or form != expected_form:
+            continue
+        aliases = dict(c.get('aliases') or {})
+        if not c.get('manufacturer'):
+            aliases['manufacturer'] = re.findall(r'[「『"]([^」』"]+)[」』"]', c.get('name_zh') or '')
+        evidence = ['ingredient', 'strength', 'dosage_form']
+        conflicts = []
+        for key, field in [('trade_name', 'name_en'), ('name_zh', 'name_zh'),
+                           ('manufacturer', 'manufacturer')]:
+            value = observed.get(key)
+            options = [c.get(field), *aliases.get(key, [])]
+            if not present(value) or not any(map(present, options)):
+                continue
+            normalize = license_key if key == 'manufacturer' else product_name
+            if normalize(value) and normalize(value) in {normalize(x) for x in options}:
+                evidence.append(key)
+            else:
+                conflicts.append(key)
+        if license_no:
+            evidence.append('license_number')
+        if not {'trade_name', 'name_zh', 'license_number'}.intersection(evidence):
+            continue
+        hits[c['drug_id']] = (c, evidence, conflicts)
+    if len(hits) != 1:
+        return dict(status='ambiguous' if hits else 'not_found', candidate_ids=sorted(hits),
+                    reason='multiple_products' if hits else 'insufficient_evidence')
+    c, evidence, conflicts = next(iter(hits.values()))
+    if conflicts and not (conflicts == ['name_zh'] and 'manufacturer' in evidence
+                          and 'trade_name' in evidence):
+        return dict(status='not_found', candidate_ids=list(hits),
+                    reason='review_required', conflicting_fields=conflicts)
+    return dict(status='matched', matched_fields=evidence, **{
+        key: c.get(key) for key in ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en')
+    })
