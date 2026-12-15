@@ -4,7 +4,7 @@ import logging
 import os
 import re
 import time
-from .memory import INTERACTION, KINDS
+from .memory import INTERACTION, KINDS, PROTECTED
 from .db import connection
 from . import config
 
@@ -60,7 +60,26 @@ def overview(current):
 
 
 FOOD_SECTION = '食物／酒精注意'
-FOOD_QUESTION = re.compile(r'食物|飲食|飲品|飲料|酒精|喝酒|酒類|葡萄柚|飯前|飯後|不能吃什[麼麽]|不可以吃什[麼麽]|忌口')
+DRINK_AMOUNT = r'喝\s*(?:[0-9０-９一二兩三四五六七八九十幾半]+\s*(?:杯|瓶|罐|小杯)|一點點?酒?|點酒)'
+FOOD_QUESTION = re.compile(
+    r'食物|飲食|飲品|飲料|酒|小酌|應酬|葡萄柚|咖啡|飯前|飯後|空腹|不能吃什[麼麽]|不可以吃什[麼麽]|忌口|'
+    + DRINK_AMOUNT
+)
+ALCOHOL_EXPLICIT = re.compile(r'酒|小酌|應酬')
+NON_ALCOHOL_DRINK = re.compile(r'咖啡|茶|牛奶|果汁|葡萄柚|水')
+
+
+def is_alcohol_question(text):
+    """「喝兩杯」is colloquial for alcohol unless the turn names another drink."""
+    return bool(ALCOHOL_EXPLICIT.search(text) or (
+        re.search(DRINK_AMOUNT, text) and not NON_ALCOHOL_DRINK.search(text)))
+
+
+ALCOHOL_EVIDENCE = re.compile(r'酒')
+FOOD_EVIDENCE = re.compile(r'食物|飲食|酒|隨餐|用餐|飯前|飯後|空腹|葡萄柚|牛奶|咖啡|茶')
+FOOD_EVIDENCE_SQL = '食物|飲食|酒|隨餐|用餐|飯前|飯後|空腹|葡萄柚|牛奶|咖啡|茶'
+# A short follow-up such as「一點點呢」or「那啤酒呢」inherits the previous food topic.
+FOOD_FOLLOW_UP_MAX_CHARS = 20
 
 
 SURGERY_SECTIONS = ['禁忌', '警語／注意事項', '藥物交互作用']
@@ -136,11 +155,29 @@ def surgery_query(question):
     return f'{previous_surgery} {current}' if previous_surgery else ''
 
 
+def _other_topic(current):
+    return bool(overview(current) or symptom_topics(current) or OTHER_TOPIC.search(current)
+                or INTERACTION.search(current) or SURGERY_EVIDENCE.search(current)
+                or PROTECTED['dose'].search(current))
+
+
+def food_query(question):
+    """Return the food/alcohol question for this turn, inheriting the previous turn if needed."""
+    current = current_question(question)
+    asked = bool(FOOD_QUESTION.search(current))
+    if _other_topic(current) or len(current) > FOOD_FOLLOW_UP_MAX_CHARS:
+        return current if asked else ''
+    earlier = re.findall(r'^前次問題：([^\n]*)', question, re.M)
+    if earlier and FOOD_QUESTION.search(earlier[-1]) and not _other_topic(earlier[-1]):
+        return f'{earlier[-1]} {current}'
+    return current if asked else ''
+
+
 def wanted_sections(question):
     current = current_question(question)
     if surgery_query(question):
         return SURGERY_SECTIONS
-    if FOOD_QUESTION.search(current):
+    if food_query(question):
         return [FOOD_SECTION, '警語／注意事項', '藥物交互作用', '用法用量']
     if overview(current):
         return INTERACTION_SECTIONS
@@ -157,8 +194,9 @@ def retrieval_question(question):
         return surgery + ' 冠狀動脈繞道 冠狀動脈搭橋 CABG 術後 手術 禁忌'
     if surgery:
         return surgery + ' 手術 術後 仿單警語 禁忌'
-    if FOOD_QUESTION.search(current):
-        return current + ' 食物 飲食 酒精 飲酒 隨餐 用餐 空腹'
+    food = food_query(question)
+    if food:
+        return food + ' 食物 飲食 酒精 飲酒 隨餐 用餐 空腹'
     if GLUCOSE_DRUG.search(current):
         return current + ' 藥物交互作用 ' + GLUCOSE_TERMS.replace('|', ' ')
     if overview(current):
@@ -213,8 +251,10 @@ def search_drugs(question, top_k=None, use_vectors=True, *, drug_id=None):
         evidence_pattern = SPECIFIC_SURGERY_SQL
     elif surgery:
         evidence_pattern = SURGERY_EVIDENCE_SQL
-    elif FOOD_QUESTION.search(current):
-        evidence_pattern = '食物|飲食|酒精|飲酒|隨餐|用餐|空腹|葡萄柚'
+    elif food_query(question):
+        # Alcohol-only bonus keeps every alcohol chunk ahead of generic food chunks,
+        # which the "仿單未提及" check in answer_drug_question relies on.
+        evidence_pattern = '酒' if is_alcohol_question(food_query(question)) else FOOD_EVIDENCE_SQL
     elif GLUCOSE_DRUG.search(current):
         evidence_pattern = GLUCOSE_TERMS
     elif symptom_topics(current):
@@ -427,6 +467,8 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
     if memory and resolved_ids:
         query = f"使用者本次問題：{current}\n{memory}"
     surgery = surgery_query(query)
+    food = '' if surgery else food_query(query)
+    alcohol = bool(food) and is_alcohol_question(food)
     if resolved_ids:
         per_drug = [search_drugs(query, top_k=top_k, drug_id=item) for item in resolved_ids]
         if not all(per_drug):
@@ -462,6 +504,21 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
     if not sources:
         return _timed_answer('已找到這款藥的仿單，但檢索到的段落沒有可用內容。', [], started)
 
+    # Matching chunks get +80 in search_drugs, so if no retrieved chunk of the single
+    # identified drug mentions the topic, the leaflet does not mention it at all.
+    food_topic = ALCOHOL_EVIDENCE if alcohol else FOOD_EVIDENCE
+    single_drug = len({row['drug_id'] for row in results}) == 1 and len(resolved_ids) <= 1
+    if (food and single_drug and results[0].get('candidate_count') == 1
+            and not _other_topic(current)
+            and not any(food_topic.search(leaflet_content(row)) for row in results)):
+        subject = '飲酒' if alcohol else '這項飲食問題'
+        result = _timed_answer(
+            f'這款藥的仿單未提及{subject}。\n\n仿單沒寫不代表沒有風險或可以放心，請向醫師或藥師確認。',
+            sources[:1], started)
+        result.update(answer_mode='not_in_leaflet', unresolved=True, memory={},
+                      retrieval_ms=retrieval_ms, llm_inference_ms=0.0)
+        return result
+
     if resolved_ids and {row['drug_id'] for row in sources} != set(resolved_ids):
         return dict(_timed_answer('本輪仿單證據不足，無法確認所有指定藥品。', [], started),
                     unresolved=True)
@@ -473,7 +530,8 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         '即使不知道具體術式，也先說明仿單找到的相關手術警語，再指出哪些資訊不足；不要只追問。'
         '先用一句白話回答本輪重點，再用最多兩點說明原因及適用範圍。不要整段搬出仿單或列無關風險。'
         '只根據本輪提供的仿單，區分每款藥品的證據。每個醫藥事實標引用編號 [1] 等。前次回答不可當作證據。'
-        '問飲食時區分避開的食物、飲酒與服藥時間；無明確資料就說無法確認。'
+        '問飲食時區分避開的食物、飲酒與服藥時間。使用者只說「喝兩杯」等補充時，沿用前文的藥與飲食主題。'
+        '仿單沒有寫到的內容，明說「仿單未提及」，不要用常識補充，也不宣稱安全。'
         '手術警語須保留原文的手術類型、條件和期間，不得把某個期間套到其他手術。'
         '依據不足就說清楚缺什麼，不宣稱安全，不提供個人化處方、停藥或改劑量指示。'
         '用繁體中文純文字，不使用 Markdown，盡量在 200 字內。'
@@ -611,7 +669,14 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
                         [row], started)
         return fallback('本輪未能確認相關交互作用。請提供另一款藥的完整名稱與規格，並向藥師核對。',
                                   [], started)
-    if not surgery and len(resolved_ids) <= 1 and not FOOD_QUESTION.search(current) and not INTERACTION.search(current):
+    if food and len(resolved_ids) <= 1:
+        for row in sources:
+            for item in re.split(r'[●•▪■◆]|(?<=。)', leaflet_content(row)):
+                item = item.strip()
+                if 0 < len(item) <= 320 and food_topic.search(item) and not re.search(r'停藥|改劑量', item):
+                    return fallback(f'仿單「{row["section"]}」原文 [1]\n{item}\n\n'
+                                    '是否適用於您的情況，請向醫師或藥師核對。', [row], started)
+    if not surgery and not food and len(resolved_ids) <= 1 and not INTERACTION.search(current):
         excerpt = symptom_excerpt(sources, symptom_topics(current))
         if excerpt:
             return fallback(*excerpt, started)

@@ -2,6 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from RAG.rag import service
+from tests.stream_mock import stream
 
 
 class InferenceBudgetTest(unittest.TestCase):
@@ -13,10 +14,12 @@ class InferenceBudgetTest(unittest.TestCase):
             if failure:
                 call.side_effect = TimeoutError()
             else:
-                call.return_value.choices = [SimpleNamespace(message=SimpleNamespace(content='測試答案 [1]'))]
+                call.return_value = stream('測試答案 [1]')
             result = service.answer_drug_question('腎不好', drug_id=5, memory='')
             budget = client.return_value.with_options.call_args.kwargs['timeout']
-            self.assertTrue(timeout - 1 < budget <= timeout)
+            # service caps each streamed attempt at 90 s within CHAT_TIMEOUT
+            expected = min(timeout, 90)
+            self.assertTrue(expected - 1 < budget <= expected)
             return result
 
     def test_respect_configuration(self):

@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from RAG.rag import service
+from tests.stream_mock import empty, stream
 
 
 class SymptomSearch(unittest.TestCase):
@@ -54,7 +55,8 @@ class SymptomSearch(unittest.TestCase):
         row = dict(drug_id=7, name_zh='測試', section='禁忌', content='測試腎功能段落。', candidate_count=1)
         with patch.object(service, 'search_drugs', return_value=[row]), patch.object(service, 'chat_client') as client:
             create = client.return_value.with_options.return_value.chat.completions.create
-            create.side_effect = [NS(choices=[]), NS(choices=[NS(message=NS(content='測試回答 [1]'))])]
+            create.side_effect = [empty(), stream('測試回答 [1]')]
             result = service.answer_drug_question('腎不好', drug_ids=[7], memory='')
             self.assertIn('測試回答 [1]', result['answer'])
-            self.assertNotIn('reasoning_effort', create.call_args.kwargs)
+            # An empty stream is retried with the same request (no compatibility downgrade).
+            self.assertEqual(create.call_count, 2)
