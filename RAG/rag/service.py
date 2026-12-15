@@ -209,13 +209,14 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
     Read-only: no new columns, aliases, migrations, or embeddings are required.
     Inspect all active product identities so a chunk limit cannot conceal ambiguity.
     """
-    from medications.medication_identity import name_pattern, resolve_medication
+    from medications.medication_identity import name_pattern, resolve_medication, ingredient_pattern, generic_match
     top_k = max(1, min(int(top_k), 30))
     with connection() as conn, conn.cursor() as cur:
         if precomputed:
             from .ordered_identity import find_identity
             identity = find_identity(cur, observed)
         else:
+            pattern = ingredient_pattern(observed) if not observed.get('license_number') else None
             patterns = [name_pattern(observed.get(field)) for field in ('trade_name', 'name_zh')]
             patterns = [pattern for pattern in patterns if pattern]
             # Retain the existing product-name normalization for exact matching.
@@ -225,11 +226,16 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
                     WHERE lower(normalize(name_zh, NFKC)) LIKE p.pattern ESCAPE '!'
                        OR lower(normalize(name_en, NFKC)) LIKE p.pattern ESCAPE '!'
                 ) AS name_hit
-                FROM rag_drugs WHERE is_active ORDER BY id
-            """, (patterns,))
+                FROM rag_drugs WHERE is_active
+                  AND (%s::text IS NULL OR normalize(ingredient, NFKC) ILIKE %s ESCAPE '!')
+                ORDER BY id
+            """, (patterns, pattern, pattern))
             keys = ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en', 'ingredient', 'name_hit')
             candidates = [dict(zip(keys, row)) for row in cur.fetchall()]
-            identity = resolve_medication(observed, candidates, allow_partial=True)
+            if pattern:
+                identity = generic_match(observed, candidates)
+            else:
+                identity = resolve_medication(observed, candidates, allow_partial=True)
         if metrics is not None:
             metrics.end("matching")
         if identity["status"] != "matched":
