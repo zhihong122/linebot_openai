@@ -127,7 +127,9 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
             from .ordered_identity import find_identity
             identity = find_identity(cur, observed)
         else:
-            pattern = recall_pattern(observed) if not observed.get('license_number') else None
+            from medications.medication_identity import license_key, present
+            license_no = license_key(observed.get('license_number')) if present(observed.get('license_number')) else None
+            pattern = None if license_no else recall_pattern(observed)
             patterns = [name_pattern(observed.get(field)) for field in ('trade_name', 'name_zh')]
             patterns = [pattern for pattern in patterns if pattern]
             # Retain the existing product-name normalization for exact matching.
@@ -139,11 +141,13 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
                 ) AS name_hit
                 FROM rag_drugs WHERE is_active
                   AND (%s::text IS NULL OR normalize(ingredient, NFKC) ILIKE %s ESCAPE '!')
+                  AND (%s::text IS NULL OR lower(regexp_replace(normalize(coalesce(license_number,''), NFKC),
+                                                         '[[:space:]]', '', 'g')) = %s)
                 ORDER BY id
-            """, (patterns, pattern, pattern))
+            """, (patterns, pattern, pattern, license_no, license_no))
             keys = ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en', 'ingredient', 'name_hit')
             candidates = [dict(zip(keys, row)) for row in cur.fetchall()]
-            if pattern:
+            if pattern or license_no:
                 identity = layered_match(observed, candidates)
             else:
                 identity = resolve_medication(observed, candidates, allow_partial=True)

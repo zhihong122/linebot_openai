@@ -141,6 +141,15 @@ def parse_components(text, strength=None):
             base, salt = split_salt(name)
             if base and re.search(r'[a-z㐀-鿿]', base):
                 components.append((base, salt, dose))
+    if len(components) > 1 and all(d is None for _, _, d in components) and present(strength):
+        # "A；B" with strength "8mg; 12.5mg" or "A 8mg; B 12.5mg": map in order or by name.
+        named = {b: d for b, _, d in parse_components(strength)}
+        if all(named.get(b) for b, _, _ in components):
+            return [(b, salt, named[b]) for b, salt, _ in components]
+        doses = [STRENGTH_RE.search(clean(part)) for part in re.split(r'[;；,，+＋/]', str(strength))]
+        doses = [_quantity(m.group(1), m.group(2)) for m in doses if m and not m.group(4)]
+        if len(doses) == len(components) and all(doses):
+            return [(b, salt, d) for (b, salt, _), d in zip(components, doses)]
     if len(components) == 1 and components[0][2] is None and present(strength):
         match = STRENGTH_RE.search(clean(strength))
         if match and not match.group(4):
@@ -169,11 +178,34 @@ def _name_strength(candidate):
     return found
 
 
+GENERIC_WORDS = {'tablet', 'tablets', 'tab', 'tabs', 'capsule', 'capsules', 'cap', 'caps', 'coated',
+                 'film', 'sugar', 'injection', 'solution', 'syrup', 'cream', 'ointment', 'standard'}
+
+
+def _brand_words(text, ingredients):
+    words = set(re.findall(r'[a-z][a-z0-9-]{3,}', clean(text)))
+    return {w for w in words if w not in GENERIC_WORDS and w.replace('-', '') not in ingredients}
+
+
 def _similarity(observed, candidate):
+    # A brand word shared by both names (not an ingredient) is strong product evidence,
+    # wherever it sits: 「Aceclofenac 100mg (Ascofen)」 vs 「Ascofen F.C. Tablets」.
+    ingredients = {b for profile in all_profiles(candidate.get('ingredient')) for b, _, _ in profile}
+    ingredients |= {b for b, _, _ in parse_components(observed.get('ingredient'))}
+    printed = ' '.join(str(observed.get(k) or '') for k in ('trade_name', 'name_zh', 'raw_name'))
+    official = ' '.join(str(candidate.get(k) or '') for k in ('name_en', 'name_zh'))
+    if _brand_words(printed, ingredients) & _brand_words(official, ingredients):
+        return 0.95
+    def without_ingredients(text):
+        for base in sorted(ingredients, key=len, reverse=True):
+            if len(base) >= 4:
+                text = text.replace(base, '')
+        return text
+
     best = 0.0
     for key, field in (('trade_name', 'name_en'), ('name_zh', 'name_zh')):
-        left = product_name(observed.get(key)) if present(observed.get(key)) else ''
-        right = product_name(candidate.get(field))
+        left = without_ingredients(product_name(observed.get(key))) if present(observed.get(key)) else ''
+        right = without_ingredients(product_name(candidate.get(field)))
         if left and right:
             ratio = 1.0 if left == right else SequenceMatcher(None, left, right).ratio()
             if len(left) >= 3 and (left in right or right in left):
@@ -252,13 +284,29 @@ def _strength_check(wanted, candidate):
 def layered_match(observed, candidates):
     observed = bag_identity(observed)
     wanted = parse_components(observed.get('ingredient'), observed.get('strength'))
+    license_no = license_key(observed.get('license_number')) if present(observed.get('license_number')) else ''
+    if license_no:
+        # Layer 6 first: a printed license selects the product. The other layers
+        # still run on it, so an OCR misread that contradicts the bag is refused.
+        candidates = [c for c in candidates if license_key(c.get('license_number')) == license_no]
+        if not candidates:
+            return dict(status='not_found', outcome='refuse', candidate_ids=[], reason='license_not_found')
+        if not wanted:
+            ids = sorted({c['drug_id'] for c in candidates})
+            if len(ids) > 1:
+                choices = [dict(drug_id=c['drug_id'], name_zh=c.get('name_zh'), name_en=c.get('name_en'),
+                                license_number=c.get('license_number'), score=0.0) for c in candidates]
+                return dict(status='ambiguous', outcome='pick', candidate_ids=ids, candidates=choices[:MAX_CHOICES],
+                            total_candidates=len(ids), reason='multiple_products')
+            c = candidates[0]
+            return dict(status='matched', outcome='auto', matched_fields=['license_number'], **{
+                k: c.get(k) for k in ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en')})
     if not wanted:
         return dict(status='not_found', outcome='refuse', candidate_ids=[], reason='no_ingredient')
     if len({b for b, _, _ in wanted}) != len(wanted):
         return dict(status='not_found', outcome='refuse', candidate_ids=[], reason='duplicate_ingredient')
     names = ' '.join(str(observed.get(k) or '') for k in ('trade_name', 'name_zh'))
     form = forms_of(' '.join(filter(None, (observed.get('dosage_form'), names))))
-    license_no = license_key(observed.get('license_number'))
     survivors = []
     dropped = {'ingredient': 0, 'strength': 0, 'dosage_form': 0}
     for candidate in candidates:
@@ -317,7 +365,8 @@ def layered_match(observed, candidates):
         by_id.setdefault(item['candidate']['drug_id'], item)
     ranked = list(by_id.values())
     if not ranked:
-        reason = 'contradiction' if dropped['strength'] or dropped['dosage_form'] else 'insufficient_evidence'
+        reason = ('license_conflict' if license_no else
+                  'contradiction' if dropped['strength'] or dropped['dosage_form'] else 'insufficient_evidence')
         return dict(status='not_found', outcome='refuse', candidate_ids=[], reason=reason, dropped=dropped)
     top = ranked[0]
     # Names never exclude, but a product named on the bag that only one survivor matches

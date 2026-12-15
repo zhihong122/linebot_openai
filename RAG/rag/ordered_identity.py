@@ -114,7 +114,7 @@ def find_identity(cur, observed):
         (pattern, license_key(observed.get("license_number")), *patterns, *patterns),
     )
     rows = cur.fetchall()
-    if pattern and not observed.get("license_number") and ";" not in clean(observed.get("strength")):
+    if pattern or (present(observed.get("license_number")) and license_key(observed.get("license_number"))):
         keys = ("drug_id", "source_id", "license_number", "name_zh", "name_en",
                 "manufacturer", "strength", "dosage_form", "package_size", "ingredient", "aliases")
         return layered_match(observed, [dict(zip(keys, row)) for row in rows])

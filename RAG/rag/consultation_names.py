@@ -60,4 +60,58 @@ def resolve_medication_names(medications):
                     resolved[medication_id] = {
                         'drug_id': rows[0][0], 'name_zh': rows[0][1], 'ingredient': rows[0][2],
                     }
+        # Names that are not an exact product name go through the same layered
+        # identity rules as a medication bag; only an automatic match is accepted.
+        by_id = {str(m['id']): m for m in medications}
+        for medication_id, medication in by_id.items():
+            if medication_id in resolved:
+                continue
+            identity = _layered_identity(conn, medication)
+            if identity:
+                resolved[medication_id] = identity
     return resolved
+
+
+def ingredient_guesses(medication):
+    """Ingredient text to try, from the record or the printed name, most explicit first.
+
+    Hospitals print either 「Brand 100mg (Generic)」 or 「Generic 100mg (Brand)」, so
+    both the parenthesised part and the rest are tried. layered_match decides; a guess
+    that is not an ingredient simply matches nothing.
+    """
+    guesses = []
+    generic = medication.get('generic_name')
+    if generic and generic.strip() not in ('', '未標示', '未提供', '無法確認'):
+        guesses.append(generic)
+    name = unicodedata.normalize('NFKC', medication.get('medication_name') or '')
+    inside = re.findall(r'[(（]([^()（）]*[A-Za-z][^()（）]*)[)）]', name)
+    outside = re.sub(r'[(（][^()（）]*[)）]', ' ', name)
+    for text in (*inside, outside):
+        text = ' '.join(text.split())
+        if re.search(r'[A-Za-z]{4,}', text) and text not in guesses:
+            guesses.append(text)
+    return guesses
+
+
+def _layered_identity(conn, medication):
+    from medications.layered_identity import layered_match, recall_pattern
+    name = medication.get('medication_name') or ''
+    for guess in ingredient_guesses(medication):
+        observed = {'raw_name': name, 'ingredient': guess, 'strength': medication.get('dosage') or ''}
+        observed['name_zh' if re.search(r'[\u3400-\u9fff]', name) else 'trade_name'] = name
+        pattern = recall_pattern(observed)
+        if not pattern:
+            continue
+        rows = conn.execute('''
+            SELECT d.id, d.source_id, d.license_number, d.name_zh, d.name_en, d.ingredient
+            FROM public.rag_drugs d
+            WHERE d.is_active AND btrim(d.license_number) <> ''
+              AND normalize(d.ingredient, NFKC) ILIKE %s ESCAPE '!'
+              AND EXISTS (SELECT 1 FROM public.rag_chunks c WHERE c.drug_id = d.id)
+        ''', (pattern,)).fetchall()
+        keys = ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en', 'ingredient')
+        result = layered_match(observed, [dict(zip(keys, row)) for row in rows])
+        if result['status'] == 'matched':
+            row = next(r for r in rows if r[0] == result['drug_id'])
+            return {'drug_id': row[0], 'name_zh': row[3], 'ingredient': row[5]}
+    return None

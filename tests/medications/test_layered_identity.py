@@ -102,6 +102,25 @@ class Layers(unittest.TestCase):
         bag = dict(ingredient='Aceclofenac 100mg', license_number='衛署藥製字第057798號')
         self.assertEqual(layered_match(bag, [ASCOFEN, ACLOPAIN])['drug_id'], 10)
 
+    def test_license_alone_decides(self):
+        result = layered_match(dict(license_number='衛署藥製字第 057798 號'), [ASCOFEN, ACLOPAIN])
+        self.assertEqual((result['status'], result['drug_id'], result['matched_fields']),
+                         ('matched', 10, ['license_number']))
+
+    def test_license_contradicted_by_bag_refuses(self):
+        bag = dict(license_number='衛署藥製字第057798號', ingredient='Metformin 500mg')
+        self.assertEqual(layered_match(bag, [ASCOFEN])['reason'], 'license_conflict')
+        bag = dict(license_number='衛署藥製字第057798號', ingredient='Aceclofenac', strength='200mg')
+        self.assertEqual(layered_match(bag, [ASCOFEN])['reason'], 'license_conflict')
+
+    def test_missing_license_text_is_ignored(self):
+        bag = dict(license_number='未標示', trade_name='Ascofen', ingredient='Aceclofenac 100mg')
+        self.assertEqual(layered_match(bag, [ASCOFEN])['status'], 'matched')
+
+    def test_combination_strength_field_in_order(self):
+        bag = dict(trade_name='Combo FC', ingredient='Candesartan；Hydrochlorothiazide', strength='16mg; 12.5mg')
+        self.assertEqual(layered_match(bag, [COMBO])['status'], 'matched')
+
     def test_printed_license_not_in_database_refuses(self):
         bag = dict(ingredient='Aceclofenac 100mg', license_number='衛部藥製字第000001號')
         self.assertEqual(layered_match(bag, [ASCOFEN])['reason'], 'license_not_found')
