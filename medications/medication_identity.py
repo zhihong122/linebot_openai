@@ -251,6 +251,7 @@ def resolve_medication(observed, candidates, *, allow_partial=False):
 
 def _bag_ingredients(value):
     text = STRENGTH_RE.sub(' ', clean(value))
+    text = re.sub(r'^每(?:錠|粒|膠囊|片)\s*(?:含有|含)?', '', text)
     return _ingredient_tokens(value) | set(re.findall(r'[\u3400-\u9fff]+', text))
 
 
