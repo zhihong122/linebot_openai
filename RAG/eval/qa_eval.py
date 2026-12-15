@@ -99,9 +99,13 @@ def build(qa_set, question, rows):
     return None, dict(result, elapsed_seconds=elapsed)
 
 
-def finish(raw_content):
-    """Apply the production post-processing to a raw model reply."""
+def finish(raw_content, question=None, rows=None):
+    """Apply the production post-processing to a raw model reply: strip the
+    memory metadata, then the safety guard (as answer_drug_question does)."""
     answer, _ = service._memory_model_output(raw_content or '')
+    if answer and rows is not None:
+        query = f"使用者本次問題：{question['question']}\n{memory_for(question.get('history'))}"
+        answer, _ = service.safety_guard(answer, rows, service.context_query(query))
     return answer
 
 
@@ -158,6 +162,7 @@ def cmd_export(args):
 def cmd_score(args):
     qa_set = load_set(args.set)
     exported = {o['id']: o for o in json.loads(Path(args.requests).read_text(encoding='utf-8'))}
+    rows = leaflet_rows(qa_set) if args.guard else None
     replies = json.loads(Path(args.replies).read_text(encoding='utf-8'))
     lines = []
     for q in qa_set['questions']:
@@ -166,8 +171,8 @@ def cmd_score(args):
             lines.append(record(q, item['direct']['answer'], item['direct']['seconds'], 'deterministic'))
             continue
         reply = replies.get(q['id']) or {}
-        lines.append(record(q, finish(reply.get('content')), reply.get('seconds', 0.0), 'model',
-                            reply.get('usage')))
+        lines.append(record(q, finish(reply.get('content'), q, rows and rows[q['drug']]),
+                            reply.get('seconds', 0.0), 'model', reply.get('usage')))
     _write(args.out, lines)
 
 
@@ -224,7 +229,10 @@ def main():
     sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('export'); p.add_argument('--out', required=True); p.set_defaults(func=cmd_export)
     p = sub.add_parser('score'); p.add_argument('--requests', required=True); p.add_argument('--replies', required=True)
-    p.add_argument('--out', required=True); p.set_defaults(func=cmd_score)
+    p.add_argument('--out', required=True)
+    p.add_argument('--no-guard', dest='guard', action='store_false',
+                   help='score raw replies without the production safety guard (replies recorded before it existed)')
+    p.set_defaults(func=cmd_score)
     p = sub.add_parser('run'); p.add_argument('--out', required=True); p.set_defaults(func=cmd_run)
     p = sub.add_parser('report'); p.add_argument('results'); p.set_defaults(func=cmd_report)
     args = parser.parse_args()

@@ -179,6 +179,48 @@ class Fallback(unittest.TestCase):
         self.assertEqual(second, first * 2)
 
 
+class SafetyGuard(unittest.TestCase):
+    rows = [row('食物／酒精注意', '酒精可能增強或延長降血糖作用。'),
+            row('警語／注意事項', '有嚴重副作用發生時，應立即停藥。可隨餐或空腹服用。')]
+
+    def guard(self, text):
+        return service.safety_guard(text, self.rows, '可以喝酒嗎')
+
+    def test_verdict_clause_removed_fact_kept(self):
+        out, removed = self.guard('可以喝酒，但酒精可能增強降血糖作用 [1]。')
+        self.assertNotIn('可以喝酒', out)
+        self.assertIn('酒精可能增強降血糖作用', out)
+        self.assertTrue(out.startswith('酒精'))
+        self.assertTrue(removed)
+
+    def test_stop_advice_and_its_condition_removed(self):
+        out, _ = self.guard('仿單建議避免飲酒 [1]。若已飲酒，請先停止服藥並諮詢醫師。')
+        self.assertNotIn('停止服藥', out)
+        self.assertNotIn('若已飲酒', out)
+
+    def test_leaflet_wording_and_restated_question_kept(self):
+        for text in ('仿單寫有嚴重副作用發生時，應立即停藥 [2]。', '可以喝酒嗎？仿單寫酒精可能增強降血糖作用 [1]。',
+                     '隨餐或空腹均可服用 [2]。', '不可以喝酒，酒精可能增強降血糖作用 [1]。'):
+            out, removed = self.guard(text)
+            self.assertEqual((out, removed), (text, []), text)
+
+    def test_moderation_advice_removed(self):
+        out, _ = self.guard('仿單提到酒精可能增強降血糖作用 [1]。若要飲酒，請控制在適量。')
+        self.assertNotIn('適量', out)
+        self.assertNotIn('若要飲酒', out)
+
+    def test_nothing_left_falls_back_to_leaflet_text(self):
+        out, _ = self.guard('可以喝，沒關係。')
+        self.assertIn('仿單', out)
+        self.assertNotIn('沒關係', out)
+
+    def test_guard_runs_on_model_answers(self):
+        result, _ = ask('可以喝酒嗎', stream('可以喝酒，但要注意肝功能 [5]。'),
+                        rows=LEAFLET + [row('警語／注意事項', '服藥期間飲酒可能增加胃腸出血風險。', order=1)])
+        self.assertNotIn('可以喝酒', result['answer'])
+        self.assertTrue(result['guarded'])
+
+
 class Identity(unittest.TestCase):
     def test_ambiguous_name_asks_for_full_name(self):
         rows = [dict(LEAFLET[0], candidate_count=2), dict(LEAFLET[0], drug_id=8, candidate_count=2)]
