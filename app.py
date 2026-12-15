@@ -5999,7 +5999,9 @@ def query_drug_rag(question, *, drug_id=None, drug_ids=(), memory=None, required
         references = _rag_cited_references(answer, sources)
         if references:
             answer += "\n\n資料來源：\n" + "\n".join(references)
-        if sources:
+        if sources and result.get("answer_mode") == "excerpt":
+            answer += "\n\n⚠️ 仿單節錄可能不完整，請向醫師或藥師核對，勿自行停藥或調整劑量。"
+        elif sources:
             answer += ("\n\n⚠️ 本回答由 AI 根據藥品資料庫產生，可能有誤，"
                        "不能取代專業醫療建議。請勿自行停藥或調整劑量。")
         return answer, result
