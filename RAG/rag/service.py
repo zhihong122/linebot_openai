@@ -16,7 +16,7 @@ SECTION_KEYWORDS = {
  '食物／酒精注意':['酒精','喝酒','食物','飯前','飯後','葡萄柚'],
  '適應症':['治療','功效','用途','什麼病','適應症'],
  '成分':['成分','學名','含有'],
- '警語／注意事項':['注意','孕婦','哺乳','小孩','腎臟','肝臟']
+ '警語／注意事項':['警語','注意','孕婦','哺乳','小孩','腎臟','肝臟']
 }
 
 def openai_client():
@@ -358,6 +358,7 @@ def _memory_model_output(content):
     """Return LINE plain text and validated internal memory separately."""
     marker = _MEMORY_START.search(content)
     answer = content[:marker.start()] if marker else content
+    answer = re.sub(r'(?im)^[ \t]*(?:記憶\s*)?json\s*[:：]?[ \t]*$', '', answer)
     answer = re.sub(r'(?m)^[ \t]*#{1,6}[ \t]+', '', answer)
     answer = answer.replace('**', '').replace('__', '').replace('`', '').strip()
     if not marker:
@@ -443,14 +444,15 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
 
     sources = []
     evidence_parts = []
-    remaining = min(config.MAX_EVIDENCE_CHARS, 5200)
+    evidence_limit = min(config.MAX_EVIDENCE_CHARS, 3000)
+    remaining = evidence_limit
     for row in results:
         content = leaflet_content(row)
         if not content:
             continue
         label = row['name_zh'] or row['name_en'] or row['license_number']
         part = f"[{len(sources) + 1}] {label}｜{row['section']}\n{content}"
-        if len(resolved_ids) > 1 and len(part) > 5200 // len(resolved_ids):
+        if len(resolved_ids) > 1 and len(part) > evidence_limit // len(resolved_ids):
             continue
         if len(part) + 2 > remaining:
             continue
@@ -505,32 +507,58 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
             ],
             temperature=0.2,
             reasoning_effort="low",
-            max_tokens=2048,
+            max_tokens=768,
+            stream=True,
         )
-        # One compatibility retry within the original time budget. Never switch providers.
+        # Read incrementally so the proxy can forward progress during inference.
         answer = ''
-        choice = None
+        finish_reason = None
         for attempt in range(2):
             remaining_time = config.CHAT_TIMEOUT - (time.perf_counter() - inference_started)
             if remaining_time < 0.5:
                 break
+            pieces = []
+            finish_reason = None
             try:
-                response = client.with_options(timeout=remaining_time, max_retries=0).chat.completions.create(**request)
-                choice = response.choices[0] if response.choices else None
-                answer = (choice.message.content or '').strip() if choice else ''
-                if answer or getattr(choice, 'finish_reason', None) == 'content_filter' or getattr(
-                        getattr(choice, 'message', None), 'refusal', None):
+                with client.with_options(timeout=min(remaining_time, 90), max_retries=0).chat.completions.create(
+                    **request
+                ) as response:
+                    for event in response:
+                        if time.perf_counter() - inference_started >= config.CHAT_TIMEOUT:
+                            raise TimeoutError('RAG inference deadline exceeded')
+                        if not event.choices:
+                            continue
+                        choice = event.choices[0]
+                        if getattr(choice.delta, 'refusal', None):
+                            finish_reason = 'content_filter'
+                            break
+                        if choice.delta.content:
+                            pieces.append(choice.delta.content)
+                        if choice.finish_reason:
+                            finish_reason = choice.finish_reason
+                if finish_reason == 'stop':
+                    answer = ''.join(pieces).strip()
+                    break
+                if finish_reason == 'content_filter':
                     break
             except Exception as exc:
-                if attempt or getattr(exc, 'status_code', None) not in (400, 422) or not any(
-                        key in str(exc) for key in ('temperature', 'reasoning_effort', 'max_tokens')):
+                status = getattr(exc, 'status_code', None)
+                compatibility_error = status in (400, 422) and any(
+                    key in str(exc) for key in ('temperature', 'reasoning_effort', 'max_tokens')
+                )
+                transient = status in (502, 503, 504, 530) or isinstance(exc, TimeoutError) or type(
+                    exc
+                ).__name__ in ('APIConnectionError', 'APITimeoutError')
+                if attempt or not (compatibility_error or transient):
                     raise
-            request = {k: v for k, v in request.items() if k in ('model', 'messages')}
-            request['max_completion_tokens'] = 3072
+                if compatibility_error:
+                    request.pop('temperature', None)
+                    request.pop('reasoning_effort', None)
+                    request['max_completion_tokens'] = request.pop('max_tokens')
         if not answer:
             logging.getLogger(__name__).warning(
                 'Drug RAG model returned no answer (finish_reason=%s)',
-                getattr(choice, 'finish_reason', None),
+                finish_reason,
             )
     except Exception as exc:
         timed_out = isinstance(exc, TimeoutError) or type(exc).__name__ == 'APITimeoutError'
