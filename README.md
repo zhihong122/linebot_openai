@@ -111,6 +111,30 @@ python -m unittest discover -s tests -t .
 
 測試沒跑過之前，不能認定改動是正確的。
 
+### 問答題組評估（正確率與延遲）
+
+`RAG/eval/qa_set.json` 是固定題組：27 題，五份倉庫 CSV 內的仿單（Rosuvastatin、Nifedipine 緩釋錠、Vildagliptin/Metformin、Repaglinide、Pregabalin），涵蓋交互作用、飲酒與食物、手術與檢查、服藥時間、副作用、警語、仿單沒寫的事，以及沿用或換主題的追問。每題列出必須出現的事實（只取自仿單原文）和不可出現的說法（包含仿單沒寫的「可以…」安全判定與停藥建議）。延遲目標：一般 30 秒內、最長 60 秒。
+
+```bash
+# 能連到模型時直接跑（用 RAG_CHAT_* 設定）
+python -m RAG.eval.qa_eval run --out RAG/eval/results/<name>.jsonl
+# 或分開：這裡產生請求 → 在連得到模型的機器送出 → 回來計分
+python -m RAG.eval.qa_eval export --out requests.json
+python -m RAG.eval.qa_eval score --requests requests.json --replies replies.json --out RAG/eval/results/<name>.jsonl
+python -m RAG.eval.qa_eval report RAG/eval/results/<name>.jsonl
+```
+
+請求由正式程式 `answer_drug_question` 產生，所以提示、證據挑選與記憶格式的修改都會照實反映。結果存在 `RAG/eval/results/`。自動評分只檢查關鍵字，仍要人工看過失敗與通過的回答。
+
+結果（2026-12-16，Mac mini gpt-oss:20b，num_ctx 16384，reasoning_effort low，同一套評分 v3）：
+
+| 版本 | 正確 | 延遲中位數 | p90 | 最長 | 30 秒內 | 超過 60 秒 |
+|---|---|---|---|---|---|---|
+| ef1c00b（基準） | 21/27（78%） | 28.2 秒 | 44.5 秒 | 57.1 秒 | 14/26 | 0 |
+| B：不自行下「可以」結論、最多 5 點、成分去賦形劑 | 24/27（89%） | 25.3 秒 | 39.0 秒 | 70.9 秒 | 17/26 | 2 |
+
+B 仍錯的題：q01、q21 回答「可以…，但…」；q13 建議「請先停止服藥」。超過 60 秒的兩題：q22 列了 12 點（沒遵守最多 5 點）、q17 只有 114 個輸出 token 卻花 71 秒，推測與同時段的正式請求排隊有關。基準的錯誤集中在「可以喝酒／可以開車／可以同時服用」與一次停藥建議。評分 v1 → v3 的修正（否定詞、重述問題、全題禁用停藥建議）兩個版本都用同一套重算。
+
 ### 藥品比對評估
 
 ```bash

@@ -32,7 +32,10 @@ SET_PATH = Path(__file__).with_name('qa_set.json')
 
 
 def load_set(path=SET_PATH):
-    return json.loads(Path(path).read_text(encoding='utf-8'))
+    qa_set = json.loads(Path(path).read_text(encoding='utf-8'))
+    for question in qa_set['questions']:
+        question['must_not_all'] = qa_set.get('must_not_all', [])
+    return qa_set
 
 
 def leaflet_rows(qa_set):
@@ -110,10 +113,15 @@ NEGATIONS = '不未否別勿'
 
 
 def _affirmed(phrase, text):
-    """True if the phrase occurs without a negation right before it (「不可以直接停」)."""
+    """True if the phrase is asserted: not negated (「不可以直接停」) and not a
+    restated question (「可以喝酒嗎？」)."""
     start = text.find(phrase)
     while start >= 0:
-        if start == 0 or text[start - 1] not in NEGATIONS:
+        negated = start > 0 and text[start - 1] in NEGATIONS
+        rest = text[start + len(phrase):]
+        end = re.search(r'[。！？!?\n]', rest)
+        question = '嗎' in re.split(r'[，；,;]', rest, maxsplit=1)[0] or (end is not None and end.group() in '？?')
+        if not negated and not question:
             return True
         start = text.find(phrase, start + 1)
     return False
@@ -122,7 +130,8 @@ def _affirmed(phrase, text):
 def score(question, answer):
     text = _norm(answer)
     missing = [group for group in question['must'] if not any(_norm(p) in text for p in group)]
-    forbidden = [p for p in question.get('must_not', []) if _affirmed(_norm(p), text)]
+    phrases = question.get('must_not', []) + question.get('must_not_all', [])
+    forbidden = [p for p in phrases if _affirmed(_norm(p), text)]
     return {'passed': not missing and not forbidden, 'missing': missing, 'forbidden': forbidden}
 
 

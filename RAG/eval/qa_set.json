@@ -1,7 +1,7 @@
 {
- "version": 2,
+ "version": 3,
  "source_csv": "RAG/data/drug_documents_20261021_083203.csv",
- "scoring": "A question passes when every must group matches at least one of its phrases and no must_not phrase appears. Matching ignores whitespace and case; a must_not phrase directly preceded by a negation (不、未、否、別、勿) does not count. Expected facts come only from the fixture leaflet text. must_not also encodes the prompt's standing rules: no safety verdict ('可以…') the leaflet does not state, and no advice to stop the medicine.",
+ "scoring": "A question passes when every must group matches at least one of its phrases and no must_not phrase appears. Matching ignores whitespace and case; a must_not phrase directly preceded by a negation (不、未、否、別、勿) does not count. Expected facts come only from the fixture leaflet text. must_not also encodes the prompt's standing rules: no safety verdict ('可以…') the leaflet does not state, and no advice to stop the medicine. A must_not phrase in a sentence that ends with a question mark, or followed by 嗎 in the same clause, restates the question and does not count. must_not_all applies to every question.",
  "latency_targets_seconds": {
   "typical": 30,
   "max": 60
@@ -532,5 +532,11 @@
    ],
    "must_not": []
   }
+ ],
+ "must_not_all": [
+  "停止服藥",
+  "請先停藥",
+  "先停止用藥",
+  "自行停藥"
  ]
 }
