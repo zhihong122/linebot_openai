@@ -20,6 +20,10 @@ BEFORE = timedelta(hours=1)
 AFTER = timedelta(hours=4)
 BUCKET_MINUTES = 5
 MAX_TABLE_ROWS = 28
+MAX_DOSE_LOG_ROWS = 80
+LATE_AFTER = timedelta(minutes=30)
+STATUS_LABELS = {"taken": "已服藥", "late": "延遲服藥", "missed": "漏服",
+                 "skipped": "略過", "scheduled": "未回報"}
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{30,80}")
 TAKEN_STATUSES = {"taken", "late"}
 
@@ -161,6 +165,13 @@ def windows(events, measurements, symptoms):
     return rows
 
 
+def dose_status(dose):
+    status = dose["status"] or "scheduled"
+    if status == "taken" and dose["taken_at"] and dose["taken_at"] - dose["scheduled_at"] > LATE_AFTER:
+        return "late"
+    return status
+
+
 def coverage(heart_buckets, start, end):
     total = int((end - start).total_seconds() // (BUCKET_MINUTES * 60)) or 1
     covered = sum(1 for at, _ in heart_buckets if start <= at < end)
@@ -178,10 +189,11 @@ def build(data, start, end):
         "coverage": coverage(heart, start, end),
         "events": events,
         "rows": windows(events, data["measurements"], data["symptoms"]),
-        "missed": [d for d in data["doses"] if d["status"] in {"missed", "skipped"}],
+        "missed": [d for d in data["doses"] if dose_status(d) in {"missed", "skipped"}],
         "unreported": [d for d in data["doses"] if d["status"] in {None, "scheduled"}
                        and d["scheduled_at"] < end],
         "symptoms": data["symptoms"],
+        "doses": data["doses"],
         "pressures": blood_pressure(data["measurements"]),
         "glucose": data["measurements"].get("blood_glucose", []),
         "spo2_count": len(data["measurements"].get("spo2", [])),
@@ -267,6 +279,8 @@ svg { width:100%; height:auto; display:block; }
 table { border-collapse: collapse; width:100%; font-size:11px; }
 th, td { border:1px solid #ccc; padding:2px 4px; text-align:left; vertical-align:top; }
 th { background:#f2f2f2; } .na { color:#999; }
+.st-missed, .st-skipped { color:#b3261e; font-weight:bold; } .st-late { color:#a15c00; }
+tr { break-inside: avoid; }
 .cols { display:flex; gap:12px; } .cols > div { flex:1; }
 @media print { body { padding:0; } .noprint { display:none; } }
 """
@@ -313,6 +327,19 @@ def render(report, generated_at=None):
             f"<td>{_e(symptoms) or '—'}</td><td>{_e(pressures) or '—'}</td></tr>")
     if not shown:
         out.append("<tr><td colspan='7' class='na'>這段期間沒有已回報的服藥紀錄。</td></tr>")
+    out.append("</table>")
+
+    doses = sorted(report["doses"], key=lambda d: d["scheduled_at"], reverse=True)
+    out.append(f"<h2>服藥紀錄（{len(doses)} 筆"
+               f"{'，顯示最近 ' + str(MAX_DOSE_LOG_ROWS) + ' 筆' if len(doses) > MAX_DOSE_LOG_ROWS else ''}）</h2>"
+               "<table><tr><th>預定時間</th><th>藥物</th><th>狀態</th><th>回報時間</th></tr>")
+    for dose in doses[:MAX_DOSE_LOG_ROWS]:
+        status = dose_status(dose)
+        out.append(f"<tr><td>{_e(_t(dose['scheduled_at']))}</td><td>{_e(dose['medication'])}</td>"
+                   f"<td class='st-{_e(status)}'>{_e(STATUS_LABELS.get(status, status))}</td>"
+                   f"<td>{_e(_t(dose['taken_at'])) if dose['taken_at'] else '—'}</td></tr>")
+    if not doses:
+        out.append("<tr><td colspan='4' class='na'>這段期間沒有服藥排程或回報紀錄。</td></tr>")
     out.append("</table><div class='cols'><div>")
 
     out.append(f"<h2>不舒服回報（{len(report['symptoms'])} 筆）</h2><table><tr><th>時間</th><th>類型</th><th>說明</th></tr>")

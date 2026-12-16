@@ -93,11 +93,15 @@ class Timeline(unittest.TestCase):
         self.assertNotIn("<b>王</b>", page)
         self.assertIn("&lt;b&gt;", page)
         self.assertIn("不代表藥物與症狀之間有因果關係", page)
+        self.assertIn("服藥紀錄（4 筆）", page)
+        self.assertIn("漏服", page)
+        self.assertIn("未回報", page)
 
     def test_empty(self):
         page = tl.render(tl.build({"name": "X", "doses": [], "symptoms": [], "measurements": {}},
                                   NOW - timedelta(days=7), NOW), NOW)
         self.assertIn("沒有已回報的服藥紀錄", page)
+        self.assertIn("沒有服藥排程或回報紀錄", page)
 
 
 class GoogleNormalizers(unittest.TestCase):
