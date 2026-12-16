@@ -15,6 +15,8 @@ from Health_Adapter import health_store
 from Health_Adapter.health_store import HealthDataError
 
 MAX_BATCH = 500
+TIME_KEYS = ("measured_at", "measuredAt", "timestamp", "date", "startDate", "start_date",
+             "start_time", "endDate", "end_date", "recorded_at", "time")
 MAX_BODY_BYTES = 1024 * 1024
 
 
@@ -26,9 +28,15 @@ def normalize_health_record(patient_id, data, now=None):
     """把上傳的一筆資料轉成 health_store 的紀錄格式。"""
     if not isinstance(data, dict):
         raise HealthDataError("每筆資料必須是 JSON 物件")
-    device = data.get("device") if isinstance(data.get("device"), dict) else {}
+    device = dict(data.get("device")) if isinstance(data.get("device"), dict) else {}
+    # HealthWear 的統一 JSON 把裝置欄位放在最外層。
+    for key, target in (("manufacturer", "manufacturer"), ("model", "model"), ("deviceName", "name"),
+                        ("device_name", "name")):
+        if data.get(key) and not device.get(target):
+            device[target] = data.get(key)
+    measured_at = next((data.get(key) for key in TIME_KEYS if data.get(key)), None)
     raw = {key: data.get(key) for key in (
-        "metric", "value", "unit", "measured_at", "timestamp", "id",
+        "metric", "type", "value", "unit", *TIME_KEYS, "id", "deviceName",
         "source_name", "bundle_identifier") if data.get(key) is not None}
     if device:
         raw["device"] = {key: device.get(key) for key in (
@@ -38,9 +46,9 @@ def normalize_health_record(patient_id, data, now=None):
     return health_store.make_record(
         patient_id,
         "apple_healthkit",
-        data.get("metric"),
+        data.get("metric") or data.get("type"),
         data.get("value"),
-        data.get("measured_at") or data.get("timestamp"),
+        measured_at,
         unit=data.get("unit"),
         manufacturer=device.get("manufacturer") or "Apple",
         model=device.get("model"),
@@ -69,6 +77,7 @@ def register_apple_health(app, get_db_connection):
 
     def handle(records_of):
         if not request.headers.get("X-Health-API-Key"):
+            app.logger.warning("Apple Health rejected: missing X-Health-API-Key")
             return error("缺少 X-Health-API-Key", 401)
         data, failure = read_json()
         if failure:
@@ -79,6 +88,7 @@ def register_apple_health(app, get_db_connection):
                 with connection.cursor() as cursor:
                     patient_id = authenticate(cursor)
                     if not patient_id:
+                        app.logger.warning("Apple Health rejected: invalid API key")
                         return error("Health API Key 無效", 401)
                     items, failure = records_of(data)
                     if failure:
@@ -101,8 +111,11 @@ def register_apple_health(app, get_db_connection):
                         saved.append({"index": index,
                                       "measurement_id": str(measurement_id),
                                       "metric": record["metric"]})
-            app.logger.info("Apple Health received: saved=%s failed=%s",
-                            len(saved), len(failed))
+            reasons = {}
+            for item in failed:
+                reasons[item["error"]] = reasons.get(item["error"], 0) + 1
+            app.logger.warning("Apple Health received: saved=%s failed=%s reasons=%s",
+                               len(saved), len(failed), reasons)
             return jsonify({"success": True, "received": len(items),
                             "saved": len(saved), "failed": len(failed),
                             "saved_records": saved, "failed_records": failed}), 200
@@ -113,12 +126,19 @@ def register_apple_health(app, get_db_connection):
             connection.close()
 
     def single(data):
+        if isinstance(data, list):
+            return batch(data)
         if not isinstance(data, dict):
             return None, error("資料必須是 JSON 物件", 400)
+        if isinstance(data.get("records"), list):
+            return batch(data)
         return [data], None
 
     def batch(data):
-        records = data.get("records") if isinstance(data, dict) else None
+        if isinstance(data, list):
+            records = data
+        else:
+            records = data.get("records") if isinstance(data, dict) else None
         if not isinstance(records, list):
             return None, error("records 必須為陣列", 400)
         if len(records) > MAX_BATCH:
@@ -130,7 +150,7 @@ def register_apple_health(app, get_db_connection):
         response, status = handle(single)
         body = response.get_json()
         # 單筆格式錯誤時維持 400，讓上傳端知道要修正。
-        if status == 200 and body.get("failed"):
+        if status == 200 and body.get("received") == 1 and body.get("failed"):
             return error(body["failed_records"][0]["error"], 400)
         return response, status
 

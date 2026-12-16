@@ -221,6 +221,27 @@ class Database(unittest.TestCase):
         db.close()
         self.assertEqual(rows, [("heart_rate", 74.0), ("spo2", 95.0)])
 
+    def test_healthwear_unified_json_array(self):
+        self.migrate()
+        client = self.app()
+        at = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+        base = {"deviceName": "Apple Watch", "manufacturer": "Apple Inc.", "model": "Watch"}
+        records = [dict(base, id=f"id-{n}", metric=m, value=v, unit=u, startDate=at)
+                   for n, (m, v, u) in enumerate([
+                       ("heart_rate", 71, "bpm"), ("restingHeartRate", 71, "bpm"), ("hrv", 56.5, "ms"),
+                       ("blood_oxygen", 95.0, "%"), ("respiratory_rate", 14.5, "次/min"),
+                       ("wrist_temperature", 35.02, "°C"), ("steps", 6, "步"),
+                       ("active_energy", 0.0, "kcal"), ("vo2Max", 32.5, "mL/kg/min")])]
+        for path in ("/api/health/apple/batch", "/api/health/apple"):
+            response = client.post(path, json=records, headers={"X-Health-API-Key": "legacy-key"})
+            self.assertEqual(response.status_code, 200, response.get_json())
+            self.assertEqual(response.get_json()["saved"], 9, response.get_json())
+        db = self.connect()
+        with db.cursor() as cur:
+            cur.execute("SELECT count(*), count(DISTINCT metric), min(device_manufacturer) FROM health_measurements")
+            self.assertEqual(cur.fetchone(), (9, 9, "Apple Inc."))
+        db.close()
+
     def test_new_key_replaces_old_and_timeline_link(self):
         self.migrate()
         db = self.connect()
