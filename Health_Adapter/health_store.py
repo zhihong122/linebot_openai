@@ -7,6 +7,7 @@ Apple Health（HealthWear App 或 iOS 捷徑）與 Google Health API
 系統不提供。
 """
 import hashlib
+import re
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,8 @@ METRICS = {
     "bp_systolic": ("mmHg", 50, 260),
     "bp_diastolic": ("mmHg", 25, 160),
     "blood_glucose": ("mg/dL", 20, 700),
+    "active_energy": ("kcal", 0, 20000),
+    "vo2_max": ("mL/kg/min", 5, 100),
 }
 
 METRIC_ALIASES = {
@@ -55,7 +58,25 @@ METRIC_ALIASES = {
     "blood_pressure_diastolic": "bp_diastolic",
     "hkquantitytypeidentifierbloodpressurediastolic": "bp_diastolic",
     "hkquantitytypeidentifierbloodglucose": "blood_glucose",
+    "bloodoxygen": "spo2",
+    "oxygensaturation": "spo2",
+    "heartratevariability": "hrv_sdnn",
+    "heartratevariabilitysdnn": "hrv_sdnn",
+    "stepcount": "steps",
+    "step": "steps",
+    "activeenergy": "active_energy",
+    "activeenergyburned": "active_energy",
+    "hkquantitytypeidentifieractiveenergyburned": "active_energy",
+    "vo2max": "vo2_max",
+    "hkquantitytypeidentifiervo2max": "vo2_max",
+    "respiratoryrate": "respiratory_rate",
+    "wristtemperature": "wrist_temperature",
+    "applesleepingwristtemperature": "wrist_temperature",
+    "bodytemperature": "wrist_temperature",
 }
+
+_COMPACT = {re.sub(r"[^a-z0-9]", "", key): value
+            for key, value in {**{m: m for m in METRICS}, **METRIC_ALIASES}.items()}
 
 SOURCES = {"apple_healthkit", "google_health_api"}
 
@@ -65,7 +86,9 @@ def normalize_metric(metric):
     if not text:
         raise HealthDataError("缺少 metric")
     lowered = text.lower()
-    name = lowered if lowered in METRICS else METRIC_ALIASES.get(lowered)
+    compact = re.sub(r"[^a-z0-9]", "", lowered)
+    name = (lowered if lowered in METRICS else METRIC_ALIASES.get(lowered)
+            or _COMPACT.get(compact))
     if not name:
         raise HealthDataError("不支援的 metric")
     return name
