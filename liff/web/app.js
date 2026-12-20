@@ -8,7 +8,15 @@
   const app = document.getElementById('app');
   const LIFF_ID = app.dataset.liffId;
   const SLOT_ICON = {breakfast: ['sun', '#e09a1a'], lunch: ['sun-high', '#e0512f'], dinner: ['moon', '#2f6fd0'], bedtime: ['bed', '#6b55c9'], other: ['clock', '#666']};
-  const PILL = [['#fdece6', '#c4522a'], ['#e6effb', '#3d7fc4'], ['#e8f5ec', '#2f8a4f'], ['#f0ebfb', '#7a62c9']];
+  // 依劑型顯示圖示；判斷不出劑型時用灰色藥丸，不猜。
+  const KIND = {
+    tablet: ['pill', '#fdece6', '#c4522a', '錠劑'],
+    capsule: ['capsule-horizontal', '#e6effb', '#3d7fc4', '膠囊'],
+    liquid: ['medicine-syrup', '#e8f5ec', '#2f8a4f', '口服液'],
+    topical: ['droplet', '#f0ebfb', '#7a62c9', '外用'],
+    injection: ['vaccine', '#fff3df', '#b06d00', '注射'],
+    unknown: ['pill', '#f1f3f5', '#777', '劑型未標示'],
+  };
     const SYMPTOMS = [['頭暈', 'spiral', '#7a62c9'], ['頭痛', 'brain', '#c4522a'], ['想吐', 'mood-sick', '#2f8a4f'], ['睡不好', 'zzz', '#3d7fc4']];
   const REASONS = ['服用後不舒服', '醫師指示停用', '暫時沒有服用'];
   const WD = '日一二三四五六';
@@ -116,14 +124,14 @@
   function pageMine() {
     let meds = null, rem = null, today = null;
     let stopId = null, reason = null, offConfirm = false;
-    const drugCard = (d, i) => {
-      const [bg, fg] = PILL[i % PILL.length];
+    const drugCard = d => {
+      const [icon, bg, fg, label] = KIND[d.kind] || KIND.unknown;
       const left = d.remaining != null ? `剩 ${esc(d.remaining)} ${esc(d.unit)}${d.total != null ? `／${esc(d.total)} ${esc(d.unit)}` : ''}` : '剩餘量資料不足';
       const stopBox = stopId === d.id ? `<div class="warnbox"><b>停用原因</b><div class="chips">${REASONS.map(r => `<button data-reason="${esc(r)}" aria-pressed="${reason === r}">${esc(r)}</button>`).join('')}</div>
           <div class="note">停藥前仍建議先詢問醫師或藥師。原始藥單與服藥紀錄會保留。</div><div class="note err" id="stopErr"></div>
           <div class="two"><button class="sec" data-cancel="1">取消</button><button class="go red" data-confirm="${esc(d.id)}" style="padding:10px;font-size:16px">確認停用</button></div></div>`
         : `<div class="two"><button class="sec" data-ask="${esc(d.id)}">問這顆藥</button><button class="sec" data-stop="${esc(d.id)}">停用</button></div>`;
-      return `<section class="cd"><div class="drug"><div class="pl" style="background:${bg};color:${fg}"><i class="ti ti-pill" aria-hidden="true"></i></div>
+      return `<section class="cd"><div class="drug"><div class="pl" style="background:${bg};color:${fg}" title="${label}"><i class="ti ti-${icon}" aria-label="${label}"></i></div>
         <div><b>${esc(d.name)}${d.upcoming ? '<span class="bd">尚未開始</span>' : ''}</b>${d.generic || d.dosage ? `<small>${esc(d.generic)}${d.generic && d.dosage ? '　' : ''}${esc(d.dosage)}</small>` : ''}
         ${d.instructions ? `<small>用法：${esc(d.instructions)}</small>` : ''}${d.dispense_date ? `<small>開藥日期：${esc(d.dispense_date)}</small>` : ''}</div></div>
         ${d.percent != null ? `<div class="meter"><div style="width:${d.percent}%"></div></div>` : ''}

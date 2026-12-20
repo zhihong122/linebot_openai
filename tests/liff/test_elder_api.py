@@ -42,6 +42,7 @@ class ElderApi(unittest.TestCase):
             undo_taken=Mock(return_value=1),
             taken_text=lambda slot, result: "晚餐藥物服藥紀錄已完成。",
             all_meds=lambda pid: self.meds,
+            dosage_forms=lambda pid: {"m1": "膜衣錠"},
             get_med=lambda pid, mid: next((m for m in self.meds if m["id"] == mid), None),
             is_current=lambda m, today: m["is_active"],
             inventory=lambda m, today: dict(dispense_date=None, total_quantity=Decimal(28), total_known=True,
@@ -109,6 +110,17 @@ class ElderApi(unittest.TestCase):
         self.assertEqual(data["current"][0]["remaining"], "13")
         self.assertEqual(data["current"][0]["percent"], 46)
         self.assertEqual([m["name"] for m in data["stopped"]], ["安眠藥"])
+        self.assertEqual(data["current"][0]["kind"], "tablet")
+        self.assertEqual(data["stopped"][0]["kind"], "unknown")
+
+    def test_medication_kind_uses_form_then_names_and_never_guesses(self):
+        kind = elder_api.medication_kind
+        self.assertEqual(kind({"medication_name": "胃藥"}, "膠囊"), "capsule")
+        self.assertEqual(kind({"medication_name": "Panadol Tablets 500mg"}), "tablet")
+        self.assertEqual(kind({"medication_name": "咳嗽糖漿"}), "liquid")
+        self.assertEqual(kind({"medication_name": "止咳藥", "quantity_unit": "ml"}), "liquid")
+        self.assertEqual(kind({"medication_name": "皮膚藥膏 乳膏"}), "topical")
+        self.assertEqual(kind({"medication_name": "胃藥", "quantity_unit": "包"}), "unknown")
 
     def test_stop_needs_reason_and_current_medication(self):
         self.assertEqual(self.call("POST", "medications/m1/stop", {"reason": "隨便"}).status_code, 400)

@@ -13,6 +13,8 @@ from pathlib import Path
 
 from flask import jsonify, make_response, request, send_from_directory
 
+from medications.medication_identity import dosage_form
+
 from . import receipts
 from .auth import LiffAuthError, verify_id_token
 
@@ -85,6 +87,31 @@ def _text(value, limit, field):
     return value[:limit]
 
 
+def medication_kind(medication, form_text=None):
+    """依劑型決定圖示：先看藥袋辨識的劑型欄位，沒有才看藥名、含量與單位。
+
+    判斷不出來時回傳 unknown，不猜。
+    """
+    candidates = [form_text, " ".join(filter(None, (
+        medication.get("medication_name"), medication.get("dosage"), medication.get("quantity_unit"))))]
+    for text in candidates:
+        if not text:
+            continue
+        forms, _ = dosage_form(text)
+        for kind, names in (
+            ("capsule", {"capsule"}),
+            ("liquid", {"liquid"}),
+            ("injection", {"injection"}),
+            ("topical", {"cream", "ointment"}),
+            ("tablet", {"tablet", "film_tablet", "sugar_tablet"}),
+        ):
+            if forms & names:
+                return kind
+        if text is candidates[-1] and str(medication.get("quantity_unit") or "").strip().lower() in {"ml", "毫升", "c.c.", "cc"}:
+            return "liquid"
+    return "unknown"
+
+
 def today_payload(svc, patient):
     tz = svc.tz
     medications = svc.today_meds(patient["patient_id"])
@@ -121,6 +148,7 @@ def medications_payload(svc, patient):
     today = svc.now().date()
     medications = svc.all_meds(patient["patient_id"])
     identities = svc.med_names(medications) if medications else {}
+    forms = svc.dosage_forms(patient["patient_id"]) if medications else {}
     current, stopped = [], []
     for medication in medications:
         inventory = svc.inventory(medication, today)
@@ -131,6 +159,7 @@ def medications_payload(svc, patient):
         row = {
             "id": str(medication["id"]),
             "name": svc.med_display(medication, identities),
+            "kind": medication_kind(medication, forms.get(str(medication["id"]))),
             "generic": medication.get("generic_name") or "",
             "dosage": medication.get("dosage") or "",
             "instructions": medication.get("instructions") or "",

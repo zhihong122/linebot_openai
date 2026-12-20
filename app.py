@@ -4068,6 +4068,20 @@ def _inventory_balance_lines(medication, inventory):
     ]
 
 
+def list_medication_dosage_forms(patient_id):
+    """藥物 id → 藥袋上辨識到的劑型文字（LIFF 依劑型顯示圖示用）。"""
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            "SELECT id::text, dosage_form FROM medications WHERE patient_id=%s",
+            (patient_id,),
+        )
+        return {row[0]: row[1] for row in cursor.fetchall() if row[1]}
+    finally:
+        connection.close()
+
+
 def list_patient_medications(patient_id, active_only=True):
     connection = get_db_connection()
     try:
@@ -6494,6 +6508,7 @@ LIFF_SERVICES = SimpleNamespace(
     taken_text=elder_taken_result_text,
     all_meds=lambda patient_id: list_patient_medications(patient_id, active_only=False),
     get_med=get_patient_medication,
+    dosage_forms=list_medication_dosage_forms,
     is_current=medication_is_current,
     inventory=_medication_inventory_values,
     fmt_qty=_format_quantity,
