@@ -7,9 +7,8 @@
   'use strict';
   const app = document.getElementById('app');
   const LIFF_ID = app.dataset.liffId;
-  const SLOT_ICON = {breakfast: ['sun', '#e09a1a'], lunch: ['sun-high', '#e0512f'], dinner: ['moon', '#2f6fd0'], bedtime: ['bed', '#6b55c9'], other: ['clock', '#666']};
-  const PILL = [['pill', '#fde7e1', '#c0441f'], ['capsule-horizontal', '#e3eefc', '#2f6fd0'], ['medicine-syrup', '#e6f5ea', '#2f8a4f'], ['vaccine-bottle', '#efeafd', '#6b55c9']];
-  const SYMPTOMS = [['頭暈', 'spiral'], ['頭痛', 'brain'], ['想吐', 'mood-sick'], ['睡不好', 'zzz']];
+  const SLOT_ICON = {breakfast: 'sunrise', lunch: 'sun', dinner: 'moon', bedtime: 'bed', other: 'clock'};
+    const SYMPTOMS = [['頭暈', 'spiral'], ['頭痛', 'brain'], ['想吐', 'mood-sick'], ['睡不好', 'zzz']];
   const REASONS = ['服用後不舒服', '醫師指示停用', '暫時沒有服用'];
   const WD = '日一二三四五六';
   const UNDO_MS = 5000;
@@ -62,7 +61,7 @@
     const draw = () => {
       const current = data.slots.find(s => s.items.length && !s.taken);
       const cards = data.slots.map(s => {
-        const [icon, color] = SLOT_ICON[s.slot];
+        const icon = SLOT_ICON[s.slot];
         const state = !s.items.length ? '' : s.taken ? 'done' : 'todo';
         const takenAt = s.items.map(i => i.taken_at).filter(Boolean).sort().pop();
         let foot;
@@ -70,7 +69,7 @@
         else if (s.taken) foot = `<div class="ok"><i class="ti ti-check" aria-hidden="true"></i>已吃 ${esc(takenAt || '')}${undo && undo.slot === s.slot ? '<button class="undo" id="undo">復原</button>' : ''}</div>`;
         else foot = `<button class="go" data-take="${esc(s.slot)}">我吃了</button>`;
         return `<section class="cd slotcard ${state} ${s === current ? 'now' : ''}">
-          <div class="slot"><i class="ti ti-${icon}" style="color:${color}" aria-hidden="true"></i>${esc(s.name)}<small>${esc(s.time || '')}</small></div>
+          <div class="slot"><i class="ti ti-${icon}" aria-hidden="true"></i>${esc(s.name)}<small>${esc(s.time || '')}</small></div>
           ${s.items.length ? `<div class="tagline">${s.taken ? '已服藥' : '尚未回報'}</div><div class="li">${s.items.map(i => `<div>${esc(i.name)}　${esc(i.dose)}${i.relation ? '　' + esc(i.relation) : ''}${i.instructions ? `<br><small>${esc(i.instructions)}</small>` : ''}</div>`).join('')}</div>` : ''}
           ${foot}</section>`;
       }).join('');
@@ -116,14 +115,13 @@
   function pageMine() {
     let meds = null, rem = null, today = null;
     let stopId = null, reason = null, offConfirm = false;
-    const drugCard = (d, i) => {
-      const [icon, bg, fg] = PILL[i % PILL.length];
+    const drugCard = d => {
       const left = d.remaining != null ? `剩 ${esc(d.remaining)} ${esc(d.unit)}${d.total != null ? `／${esc(d.total)} ${esc(d.unit)}` : ''}` : '剩餘量資料不足';
       const stopBox = stopId === d.id ? `<div class="warnbox"><b>停用原因</b><div class="chips">${REASONS.map(r => `<button data-reason="${esc(r)}" aria-pressed="${reason === r}">${esc(r)}</button>`).join('')}</div>
           <div class="note">停藥前仍建議先詢問醫師或藥師。原始藥單與服藥紀錄會保留。</div><div class="note err" id="stopErr"></div>
-          <div class="two"><button class="sec gray" data-cancel="1">取消</button><button class="go red" data-confirm="${esc(d.id)}" style="padding:10px;font-size:16px">確認停用</button></div></div>`
-        : `<div class="two"><button class="sec" data-ask="${esc(d.id)}">問這顆藥</button><button class="sec gray" data-stop="${esc(d.id)}">停用</button></div>`;
-      return `<section class="cd"><div class="drug"><div class="pl" style="background:${bg};color:${fg}"><i class="ti ti-${icon}" aria-hidden="true"></i></div>
+          <div class="two"><button class="sec" data-cancel="1">取消</button><button class="go red" data-confirm="${esc(d.id)}" style="padding:10px;font-size:16px">確認停用</button></div></div>`
+        : `<div class="two"><button class="sec" data-ask="${esc(d.id)}">問這顆藥</button><button class="sec" data-stop="${esc(d.id)}">停用</button></div>`;
+      return `<section class="cd"><div class="drug"><div class="pl"><i class="ti ti-pill" aria-hidden="true"></i></div>
         <div><b>${esc(d.name)}${d.upcoming ? '<span class="bd">尚未開始</span>' : ''}</b>${d.generic || d.dosage ? `<small>${esc(d.generic)}${d.generic && d.dosage ? '　' : ''}${esc(d.dosage)}</small>` : ''}
         ${d.instructions ? `<small>用法：${esc(d.instructions)}</small>` : ''}${d.dispense_date ? `<small>開藥日期：${esc(d.dispense_date)}</small>` : ''}</div></div>
         ${d.percent != null ? `<div class="meter"><div style="width:${d.percent}%"></div></div>` : ''}
@@ -134,7 +132,7 @@
       if (!rem) return '';
       if (!rem.available) return `<section class="cd"><h2>服藥提醒</h2><div class="note">${esc(rem.message)}</div></section>`;
       return `<section class="cd"><div class="tg">服藥提醒<button class="sw" id="remSw" aria-label="服藥提醒" aria-pressed="${rem.enabled}"></button></div>
-        ${offConfirm ? `<div class="warnbox">關閉後，本人及照護人員都不再收到服藥通知。原有排程與紀錄會保留。<div class="two"><button class="sec gray" id="offNo">取消</button><button class="go red" id="offYes" style="padding:10px;font-size:16px">確認關閉</button></div></div>` : ''}
+        ${offConfirm ? `<div class="warnbox">關閉後，本人及照護人員都不再收到服藥通知。原有排程與紀錄會保留。<div class="two"><button class="sec" id="offNo">取消</button><button class="go red" id="offYes" style="padding:10px;font-size:16px">確認關閉</button></div></div>` : ''}
         <div class="note" style="margin-top:6px">${rem.enabled ? '滿 30 分鐘未回報會再提醒一次。' : '目前不會收到服藥提醒。'}${rem.worker ? '<br>' + esc(rem.worker) : ''}</div></section>
         <section class="cd"><h2>未回報通知對象</h2><div class="note" style="margin-bottom:6px">未回報滿 60 分鐘後，打開的人會收到您的姓名和服藥時段。</div>
         ${rem.enabled ? (rem.contacts.map(c => `<div class="tg" style="padding:7px 0">${esc(c.name)}<button class="sw" data-contact="${esc(c.key)}" aria-label="通知 ${esc(c.name)}" aria-pressed="${c.allowed}"></button></div>`).join('') || '<div class="wait">目前沒有可通知的家屬或看護</div>') : '<div class="wait">開啟服藥提醒後才能選擇</div>'}</section>`;
@@ -220,11 +218,11 @@
       const list = data.events.map(e => {
         const x = fmtDate(e.starts_at);
         const tools = edit === e.id
-          ? `<div class="fm" style="margin-top:10px"><input type="datetime-local" id="newDt" value="${esc(e.starts_at)}" min="${esc(data.min)}" aria-label="新的日期時間"><div class="two"><button class="sec gray" data-close="1">取消</button><button class="go" data-save="${esc(e.id)}" style="padding:10px;font-size:16px">儲存</button></div></div>`
+          ? `<div class="fm" style="margin-top:10px"><input type="datetime-local" id="newDt" value="${esc(e.starts_at)}" min="${esc(data.min)}" aria-label="新的日期時間"><div class="two"><button class="sec" data-close="1">取消</button><button class="go" data-save="${esc(e.id)}" style="padding:10px;font-size:16px">儲存</button></div></div>`
           : del === e.id
-            ? `<div class="warnbox">確定刪除「${esc(e.title)}」？<div class="two"><button class="sec gray" data-close="1">取消</button><button class="go red" data-remove="${esc(e.id)}" style="padding:10px;font-size:16px">確認刪除</button></div></div>`
-            : `<div class="two"><button class="sec gray" data-edit="${esc(e.id)}">改時間</button><button class="sec gray" data-del="${esc(e.id)}">刪除</button></div>`;
-        const countdown = e.follow_up && e.days_left >= 0 ? `<div class="tagline" style="color:#8a5200">${e.days_left === 0 ? '今天回診' : `距離回診 ${e.days_left} 天`}</div>` : '';
+            ? `<div class="warnbox">確定刪除「${esc(e.title)}」？<div class="two"><button class="sec" data-close="1">取消</button><button class="go red" data-remove="${esc(e.id)}" style="padding:10px;font-size:16px">確認刪除</button></div></div>`
+            : `<div class="two"><button class="sec" data-edit="${esc(e.id)}">改時間</button><button class="sec" data-del="${esc(e.id)}">刪除</button></div>`;
+        const countdown = e.follow_up && e.days_left >= 0 ? `<div class="tagline note">${e.days_left === 0 ? '今天回診' : `距離回診 ${e.days_left} 天`}</div>` : '';
         return `<section class="cd"><div class="ev"><div class="dt"><small>${x.m}月</small><b>${x.d}</b><small>${x.w}</small></div>
           <div><div class="evt">${esc(e.title)}${e.follow_up ? '<span class="bd">回診</span>' : ''}</div><div class="note">${esc(x.t)}　${esc(e.location || '地點未填寫')}</div>${countdown}</div></div>${tools}</section>`;
       }).join('') || '<section class="cd"><div class="wait">目前沒有行程</div></section>';
