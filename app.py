@@ -17,6 +17,7 @@ from Health_Adapter.Google_Health_Adapter.google_health import register_google_h
 from Health_Adapter.Apple_Health_Adapter.apple_health import register_apple_health
 from Health_Adapter import health_store
 from Health_Adapter import timeline as health_timeline
+from liff import register_liff
 from openai import OpenAI
 from medications import reminders
 from medications.medication_analyzer import analyze_medication_image
@@ -6399,6 +6400,8 @@ health_timeline.register_timeline(
     get_db_connection,
     refresh=google_health.sync_patient if google_health else None,
 )
+
+register_liff(app, get_db_connection)
 
 
 @app.route("/", methods=["GET"])

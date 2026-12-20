@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安心藥管家｜電子郵件使用同意</title>
+<link rel="stylesheet" href="/liff/static/liff.css">
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="/liff/static/consent.js" defer></script>
+</head>
+<body data-liff-id="{{LIFF_ID}}">
+<div class="wrap">
+  <header>
+    <img src="/liff/static/logo.png" alt="安心藥管家">
+    <h1>電子郵件使用同意</h1>
+    <div class="sub">在取得您的電子郵件前，請先閱讀以下說明</div>
+  </header>
+
+  <div class="card">
+    <h2>我們為何需要您的電子郵件</h2>
+    <ul>
+      <li>寄送您匯出的用藥紀錄報告（PDF），方便就診時提供給醫師參考</li>
+      <li>寄送用藥提醒設定變更等重要帳號通知</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>我們如何處理您的資料</h2>
+    <ul>
+      <li>僅用於上述目的，不會出售或提供給第三方作行銷用途</li>
+      <li>依《個人資料保護法》妥善保存，並採加密傳輸</li>
+      <li>您可隨時回到本頁撤回同意，我們將刪除您的電子郵件</li>
+      <li>不同意不影響用藥查詢、提醒等其他功能</li>
+    </ul>
+  </div>
+
+  <div class="card" id="ask">
+    <label>
+      <input type="checkbox" id="chk">
+      <span>我已閱讀並同意「安心藥管家」依上述目的收集與使用我的電子郵件，並同意<a href="/liff/privacy">隱私權政策</a>。</span>
+    </label>
+    <div class="btns">
+      <button class="secondary" id="decline">不同意</button>
+      <button class="primary" id="agree" disabled>同意並繼續</button>
+    </div>
+  </div>
+
+  <div class="card hidden" id="done">
+    <p>您已同意提供電子郵件。如需撤回，請按下方按鈕，我們會刪除您的電子郵件。</p>
+    <div class="btns">
+      <button class="secondary" id="withdraw">撤回同意</button>
+    </div>
+  </div>
+
+  <div id="msg"></div>
+</div>
+</body>
+</html>

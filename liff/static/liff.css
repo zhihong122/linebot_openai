@@ -1,0 +1,22 @@
+:root { --main: #2bb5a8; --dark: #1f4e5f; --bg: #eef8f6; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; background: var(--bg); color: #333; }
+.wrap { max-width: 480px; margin: 0 auto; padding: 24px 20px 40px; }
+header { text-align: center; margin-bottom: 20px; }
+header img { width: 96px; height: 96px; border-radius: 50%; }
+h1 { font-size: 22px; color: var(--dark); margin: 12px 0 4px; }
+.sub { font-size: 14px; color: #666; }
+.card { background: #fff; border-radius: 16px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,.06); margin-bottom: 16px; }
+.card h2 { font-size: 17px; color: var(--dark); margin: 0 0 10px; }
+ul { margin: 0; padding-left: 20px; line-height: 1.8; font-size: 15px; }
+p { font-size: 15px; line-height: 1.7; margin: 0 0 8px; }
+label { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; line-height: 1.6; cursor: pointer; }
+input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--main); flex: none; margin-top: 2px; }
+a { color: var(--main); }
+.btns { display: flex; gap: 12px; margin-top: 20px; }
+button { flex: 1; padding: 14px; font-size: 16px; border-radius: 12px; border: none; cursor: pointer; }
+.primary { background: var(--main); color: #fff; }
+.primary:disabled { background: #b7dcd8; }
+.secondary { background: #e4e8ea; color: #555; }
+.hidden { display: none; }
+#msg { text-align: center; margin-top: 16px; font-size: 14px; color: var(--dark); min-height: 1em; }
