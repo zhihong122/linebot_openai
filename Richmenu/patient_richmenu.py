@@ -85,6 +85,27 @@ def medication_grid(entries):
     return areas
 
 
+def liff_page_url(page):
+    """有設定 LIFF_ID 時回傳 LIFF 網址，否則 None（維持原本的子選單）。"""
+    liff_id = os.getenv("LIFF_ID", "").strip()
+    return f"https://liff.line.me/{liff_id}/{page}" if liff_id and page else None
+
+
+def main_area(x, y, width, page, alias, label):
+    bounds = {"x": x, "y": y, "width": width, "height": 843}
+    url = liff_page_url(page)
+    if url:
+        return {"bounds": bounds, "action": {"type": "uri", "label": label, "uri": url}}
+    return {
+        "bounds": bounds,
+        "action": {
+            "type": "richmenuswitch",
+            "richMenuAliasId": alias,
+            "data": "switch-to-" + alias.replace("_", "-"),
+        },
+    }
+
+
 MENU_DEFINITIONS = {
     "main": {
         "menu": {
@@ -93,54 +114,13 @@ MENU_DEFINITIONS = {
             "name": "長者主選單",
             "chatBarText": "查看更多資訊",
             "areas": [
-                {
-                    "bounds": {"x": 0, "y": 0, "width": 833, "height": 843},
-                    "action": {
-                        "type": "richmenuswitch",
-                        "richMenuAliasId": "elder_today_medication",
-                        "data": "switch-to-elder-today-medication",
-                    },
-                },
-                {
-                    "bounds": {"x": 834, "y": 0, "width": 833, "height": 843},
-                    "action": {
-                        "type": "richmenuswitch",
-                        "richMenuAliasId": "elder_my_medication",
-                        "data": "switch-to-elder-my-medication",
-                    },
-                },
-                {
-                    "bounds": {"x": 1663, "y": 0, "width": 837, "height": 843},
-                    "action": {
-                        "type": "richmenuswitch",
-                        "richMenuAliasId": "elder_medication_report",
-                        "data": "switch-to-elder-medication-report",
-                    },
-                },
-                {
-                    "bounds": {"x": 0, "y": 843, "width": 833, "height": 843},
-                    "action": {
-                        "type": "richmenuswitch",
-                        "richMenuAliasId": "elder_discomfort",
-                        "data": "switch-to-elder-discomfort",
-                    },
-                },
-                {
-                    "bounds": {"x": 834, "y": 843, "width": 833, "height": 843},
-                    "action": {
-                        "type": "richmenuswitch",
-                        "richMenuAliasId": "elder_calendar",
-                        "data": "switch-to-elder-calendar",
-                    },
-                },
-                {
-                    "bounds": {"x": 1663, "y": 843, "width": 837, "height": 843},
-                    "action": {
-                        "type": "richmenuswitch",
-                        "richMenuAliasId": "elder_sos",
-                        "data": "switch-to-elder-sos",
-                    },
-                },
+                main_area(0, 0, 833, "today", "elder_today_medication", "今日用藥"),
+                main_area(834, 0, 833, "mine", "elder_my_medication", "我的藥物"),
+                main_area(1663, 0, 837, "today", "elder_medication_report", "我已服藥"),
+                main_area(0, 843, 833, "sick", "elder_discomfort", "不舒服回報"),
+                main_area(834, 843, 833, "calendar", "elder_calendar", "行事曆"),
+                # 緊急求助不等網頁載入，維持子選單。
+                main_area(1663, 843, 837, None, "elder_sos", "緊急求助"),
             ],
         },
         "image": "elder_main_menu.jpg",
