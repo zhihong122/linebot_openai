@@ -49,7 +49,6 @@ h1{font-size:22px;margin:4px 2px 0}
 .sym button{border:2px solid var(--line);background:#fff;border-radius:14px;padding:14px 6px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:19px;font-weight:700;color:#222}
 .sym i{font-size:32px;color:var(--mut)}
 .sym button[aria-pressed="true"]{border-color:var(--btn-line);background:var(--btn-bg);color:var(--btn-ink)}
-.sym button[aria-pressed="true"] i{color:var(--btn-ink)}
 .fm{display:grid;gap:8px}
 .fm input{font-size:17px;padding:11px;border:1px solid #ccc;border-radius:10px;width:100%;background:#fff;color:#111}
 .fm label{font-size:14px;color:var(--mut)}
