@@ -7,7 +7,7 @@
   'use strict';
   const app = document.getElementById('app');
   const LIFF_ID = app.dataset.liffId;
-  const SLOT_ICON = {breakfast: ['sunrise', '#d48a12'], lunch: ['sun', '#dc6a2c'], dinner: ['moon', '#3d7fc4'], bedtime: ['bed', '#7a62c9'], other: ['clock', '#777']};
+  const SLOT_ICON = {breakfast: ['sun', '#e09a1a'], lunch: ['sun-high', '#e0512f'], dinner: ['moon', '#2f6fd0'], bedtime: ['bed', '#6b55c9'], other: ['clock', '#666']};
   const PILL = [['#fdece6', '#c4522a'], ['#e6effb', '#3d7fc4'], ['#e8f5ec', '#2f8a4f'], ['#f0ebfb', '#7a62c9']];
     const SYMPTOMS = [['頭暈', 'spiral', '#7a62c9'], ['頭痛', 'brain', '#c4522a'], ['想吐', 'mood-sick', '#2f8a4f'], ['睡不好', 'zzz', '#3d7fc4']];
   const REASONS = ['服用後不舒服', '醫師指示停用', '暫時沒有服用'];
