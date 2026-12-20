@@ -1,0 +1,50 @@
+# 長者端 LIFF
+
+長者主選單只當固定入口，按下去開 LIFF 頁面。查看和編輯都在頁面裡完成，聊天室只留下操作紀錄、藥物問答和拍藥袋。緊急求助維持原本的子選單，不必等網頁載入。
+
+| 主選單按鈕 | LIFF 路徑 | 頁面內容 |
+|---|---|---|
+| 今日用藥、我已服藥 | `/today` | 四個時段的卡片：尚未回報是淺橘色，已服藥是淺綠色；「我吃了」後 5 秒內可以復原；頁尾是今日紀錄 |
+| 我的藥物 | `/mine` | 藥卡（剩餘量、預計用完日）、問這顆藥、停用、拍攝藥袋、服藥提醒開關、未回報通知對象、服藥時間 |
+| 不舒服回報 | `/sick` | 四種症狀可以複選，也可以寫其他狀況 |
+| 行事曆 | `/calendar` | 行程列表（回診倒數）、改時間、刪除、新增、看診資料連結 |
+| 緊急求助 | （不變） | 子選單 |
+
+## 程式位置
+
+- `liff/elder_api.py`：頁面路由 `/liff/<page>`，以及 API `/liff/api/elder/*`。商業邏輯沿用 `app.py` 的既有函式，透過 `LIFF_SERVICES` 注入。
+- `liff/auth.py`：驗證 ID token。後端只認 LINE 驗證過的 `sub`，不接受前端傳來的 userId 或 patient_id。
+- `liff/receipts.py`：聊天室回條。API 完成操作時存一張回條，頁面用 `liff.sendMessages` 以使用者身分送出觸發文字，webhook 用 reply 回傳和原本格式相同的紀錄。用 reply 不計入推播額度。回條只能用一次，10 分鐘後失效，也只在私人聊天室處理。
+- `liff/web/`：前端（`index.html`、`app.js`、`app.css`），不需要建置。
+- `Richmenu/publish_elder_liff.py`：只重新發佈長者主選單。
+
+## 上線步驟
+
+1. **LINE Developers → LINE Login channel → LIFF**（長照用藥Bot_LIFF）
+   - Endpoint URL：`https://<LIFF 子網域>/liff`
+   - Size：Full
+   - Scopes：`openid`、`chat_message.write`。`chat_message.write` 給 `liff.sendMessages` 用；沒開的話操作照樣會存，只是聊天室不會出現紀錄。
+   - 記下 LIFF ID，以及這個 LINE Login channel 的 Channel ID。
+2. **Cloudflare DNS**：子網域用 CNAME 指到 Render 服務。先在 Render 的 Settings → Custom Domains 加上這個子網域，Render 會顯示要填的目標。如果 Cloudflare 開了 proxy（橘色雲），SSL/TLS 模式要設成 Full (strict)。
+3. **Render Environment**
+   - `LIFF_ID`：LIFF ID，例如 `1234567890-AbCdEfGh`
+   - `LIFF_CHANNEL_ID`：LINE Login channel 的 Channel ID，用來驗證 ID token 的 audience
+4. 部署後，用手機的 LINE 打開 `https://liff.line.me/<LIFF_ID>/today`，確認頁面會出現。
+5. **重新發佈長者主選單**（在設定好環境變數的地方執行）：
+   ```bash
+   python -m Richmenu.publish_elder_liff          # 只顯示計畫
+   python -m Richmenu.publish_elder_liff --apply  # 真的發佈
+   ```
+   這個指令會建立新主選單（圖片不變），把 alias `elder_main` 指過去，把 `rich_menus` 首頁紀錄改成新 ID，並把現有長者重新綁定到新主選單。舊選單不會刪除。
+   **回滾**：把 alias `elder_main` 和 `rich_menus` 改回指令印出的舊 ID，再重新綁定使用者。
+
+沒有設定 `LIFF_ID` 時，主選單的定義維持原本的子選單，聊天室的 postback 流程也都還在。
+
+## 測試
+
+```bash
+python -m pytest tests/liff
+MED_TEST_DSN="dbname=<可丟棄的測試庫>" python -m pytest tests/liff/test_liff_db.py
+```
+
+`test_liff_db.py` 每次都會建立新的 schema，結束後刪除。不要指向正式資料庫。

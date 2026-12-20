@@ -134,6 +134,67 @@ def settings(cur, line, command, now, data=None, *, person=None):
             "可輸入「關閉未回報通知」或「關閉服藥提醒」。"), []
 
 
+def liff_settings(cur, line, now, *, person=None, change=None):
+    """LIFF 頁面用的提醒設定：讀取並視 change 更新。
+
+    change：None、{"enabled": True/False}，或 {"contact": key, "allow": True/False}。
+    key 與聊天室版相同，由 patient、owner、聯絡人雜湊而成，不把內部 ID 交給前端。
+    """
+    if person and person.get("simulated"):
+        return {"available": False, "message": "目前為模擬長者，請退出模擬後再管理本人通知。"}
+    cur.execute("SELECT to_regclass('med_reminder_settings') IS NOT NULL")
+    if not cur.fetchone()[0]:
+        return {"available": False, "message": "系統提醒設定尚未就緒，請聯絡管理員。"}
+    cur.execute("SELECT p.id::text,u.id::text"+OWNER+" AND u.line_user_id=%s", (line,))
+    rows = cur.fetchall()
+    if len(rows) != 1:
+        return {"available": False, "message": "無法確認您的本人資料，請聯絡管理員協助核對。"}
+    patient, owner = rows[0]
+    if person and (patient, owner) != (str(person["patient_id"]), str(person["user_id"])):
+        return {"available": False, "message": "本人資料已變更，請重新開啟頁面。"}
+    lock(cur, patient)
+    cur.execute("SELECT contacts FROM med_reminder_settings WHERE patient=%s AND owner_id=%s",
+                (patient, owner))
+    row = cur.fetchone()
+    change = change or {}
+    if change.get("enabled") is True and not row:
+        cur.execute("""INSERT INTO med_reminder_settings(patient,owner_id,enabled_at)
+            VALUES (%s,%s,%s) ON CONFLICT(patient) DO UPDATE SET
+            owner_id=excluded.owner_id,enabled_at=excluded.enabled_at,contacts='{}'""",
+                    (patient, owner, now))
+        row = ([],)
+    elif change.get("enabled") is False and row:
+        cur.execute("DELETE FROM med_reminder_settings WHERE patient=%s", (patient,))
+        row = None
+    if not row:
+        return {"available": True, "enabled": False, "contacts": []}
+    active = contacts(cur, owner)
+    ids = set(row[0] or []).intersection(active)
+    people = []
+    if active:
+        cur.execute("""SELECT id::text,coalesce(nullif(display_name,''),'未命名')
+                       FROM app_users WHERE id::text=ANY(%s) ORDER BY 2,1""", (list(active),))
+        people = cur.fetchall()
+    keys = {hashlib.sha256(f"{patient}:{owner}:{uid}:{active[uid]}".encode()).hexdigest()[:24]: uid
+            for uid, _ in people}
+    key = change.get("contact")
+    if key in keys and isinstance(change.get("allow"), bool):
+        if change["allow"]:
+            ids.add(keys[key])
+        else:
+            ids.discard(keys[key])
+        cur.execute("UPDATE med_reminder_settings SET contacts=%s WHERE patient=%s AND owner_id=%s",
+                    (sorted(ids), patient, owner))
+    names = dict(people)
+    return {
+        "available": True,
+        "enabled": True,
+        "contacts": [{"key": k, "name": names[uid][:40], "allowed": uid in ids}
+                     for k, uid in keys.items()],
+        "worker": worker_status(cur, now),
+    }
+
+
 def params(patient, now):
     return dict(patient=patient, now=now, day=now.astimezone(TZ).date())
 
@@ -312,6 +373,12 @@ def handle(connect, line, command=None, data=None, *, person=None):
     now = datetime.now(TZ)
     with closing(connect()) as db, db, db.cursor() as cur:
         return dispatch(cur, line, command, now, data, person=person)
+
+
+def liff_settings_with(connect, line, *, person=None, change=None):
+    now = datetime.now(TZ)
+    with closing(connect()) as db, db, db.cursor() as cur:
+        return liff_settings(cur, line, now, person=person, change=change)
 
 
 def targets(cur, token, now):

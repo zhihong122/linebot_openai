@@ -1,6 +1,7 @@
 from flask import Flask, request, abort
 import os
 import json
+import sys
 import traceback
 import math
 import re
@@ -11,12 +12,15 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs
+from types import SimpleNamespace
 
 import requests
 from Health_Adapter.Google_Health_Adapter.google_health import register_google_health, HealthError
 from Health_Adapter.Apple_Health_Adapter.apple_health import register_apple_health
 from Health_Adapter import health_store
 from Health_Adapter import timeline as health_timeline
+from liff import receipts as liff_receipts
+from liff.elder_api import register_liff
 from openai import OpenAI
 from medications import reminders
 from medications.medication_analyzer import analyze_medication_image
@@ -314,6 +318,13 @@ def init_database():
         if rag_enabled():
             rag_memory.migrate(cursor)
         # 健康量測、上傳金鑰雜湊與就診時間線連結。失敗時只停用健康功能，不影響 Bot 啟動。
+        cursor.execute("SAVEPOINT liff_migration")
+        try:
+            liff_receipts.migrate(cursor)
+            cursor.execute("RELEASE SAVEPOINT liff_migration")
+        except Exception:
+            cursor.execute("ROLLBACK TO SAVEPOINT liff_migration")
+            app.logger.error("LIFF receipt migration failed; LIFF chat records disabled until fixed")
         cursor.execute("SAVEPOINT health_migration")
         try:
             health_store.migrate(cursor)
@@ -1614,6 +1625,7 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
         reminders.lock(cursor, patient["patient_id"])
         updated = []
         already_taken = []
+        updated_schedule_ids = []
 
         for medication in medications:
             scheduled_local = datetime.combine(
@@ -1666,11 +1678,13 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
                 already_taken.append(medication["medication_name"])
             else:
                 updated.append(medication["medication_name"])
+                updated_schedule_ids.append(str(medication["schedule_id"]))
 
         connection.commit()
         return {
             "updated": updated,
             "already_taken": already_taken,
+            "updated_schedule_ids": updated_schedule_ids,
             "taken_at": now,
         }
     except Exception:
@@ -1678,6 +1692,68 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
         raise
     finally:
         connection.close()
+
+
+def undo_elder_meal_taken(patient, schedule_ids, taken_at):
+    """復原剛才由 LIFF「我吃了」寫入的紀錄。
+
+    只動同一次操作寫入的列（schedule_id 與 taken_at 都相符），
+    且只在兩分鐘內接受，避免誤改較早或別人回報的紀錄。
+    """
+    if not schedule_ids:
+        return 0
+    if taken_at.tzinfo is None:
+        taken_at = taken_at.replace(tzinfo=TAIPEI_TZ)
+    if taipei_now() - taken_at > timedelta(minutes=2):
+        raise RuntimeError("已超過可以復原的時間")
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        reminders.lock(cursor, patient["patient_id"])
+        cursor.execute(
+            """
+            UPDATE medication_logs
+            SET status='scheduled', taken_at=NULL, reported_by=NULL, note=NULL,
+                updated_at=CURRENT_TIMESTAMP
+            WHERE patient_id=%s
+              AND schedule_id::text = ANY(%s)
+              AND status::text='taken'
+              AND taken_at=%s
+              AND scheduled_local_date=%s
+            """,
+            (
+                patient["patient_id"], [str(item) for item in schedule_ids],
+                taken_at, taken_at.astimezone(TAIPEI_TZ).date(),
+            ),
+        )
+        count = cursor.rowcount
+        connection.commit()
+        return count
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def elder_taken_result_text(meal_slot, result):
+    lines = [
+        f"{ELDER_MEAL_LABELS[meal_slot]}服藥紀錄已完成。",
+        f"紀錄時間：{result['taken_at'].strftime('%Y-%m-%d %H:%M')}",
+    ]
+    if result["updated"]:
+        lines.extend([
+            "",
+            "本次已記錄：",
+            *[f"・{name}" for name in result["updated"]],
+        ])
+    if result["already_taken"]:
+        lines.extend([
+            "",
+            "先前已記錄：",
+            *[f"・{name}" for name in result["already_taken"]],
+        ])
+    return "\n".join(lines)
 
 
 def elder_today_taken_record_text(patient):
@@ -1822,23 +1898,7 @@ def handle_elder_medication_postback(event, action, params):
             meal_slot,
             patient["user_id"],
         )
-        lines = [
-            f"{ELDER_MEAL_LABELS[meal_slot]}服藥紀錄已完成。",
-            f"紀錄時間：{result['taken_at'].strftime('%Y-%m-%d %H:%M')}",
-        ]
-        if result["updated"]:
-            lines.extend([
-                "",
-                "本次已記錄：",
-                *[f"・{name}" for name in result["updated"]],
-            ])
-        if result["already_taken"]:
-            lines.extend([
-                "",
-                "先前已記錄：",
-                *[f"・{name}" for name in result["already_taken"]],
-            ])
-        reply_text(event.reply_token, "\n".join(lines))
+        reply_text(event.reply_token, elder_taken_result_text(meal_slot, result))
         return True
 
     if action == "elder_taken_today":
@@ -2268,6 +2328,78 @@ def elder_followup_reminder_text(patient):
     return "\n".join(lines)
 
 
+def elder_rag_selection(patient, medication):
+    """選定一顆藥開始仿單問答：回傳 operation state payload 與提示文字。"""
+    identities = _elder_rag_names([medication])
+    identity = identities.get(str(medication["id"]), {})
+    drug_label = _elder_rag_medication_display(medication, identities)
+    if not identity and medication.get("dosage"):
+        drug_label += f" {medication['dosage']}"
+    payload = {
+        "patient_id": str(patient["patient_id"]),
+        "medication_id": str(medication["id"]),
+        "rag_drug_id": identity.get("drug_id"),
+        "rag_session": uuid.uuid4().hex,
+    }
+    prompt = (
+        f"已選擇：{drug_label}\n\n"
+        "請直接輸入想詢問的問題，例如：\n"
+        "・這個藥是治療什麼？\n"
+        "・有哪些常見副作用？\n"
+        "・可以和其他藥一起吃嗎？\n"
+        "・出現什麼情況需要就醫？\n\n"
+        "回答會以政府藥品仿單資料庫的 RAG 證據為準。"
+    )
+    return payload, prompt
+
+
+def stop_elder_medication(patient, medication_id, medication_name, reason):
+    """長者停用藥物：停止後續排程、通知家屬與看護，回傳給長者的文字。"""
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            UPDATE medications
+            SET is_active=FALSE, end_date=COALESCE(end_date,CURRENT_DATE),
+                updated_at=CURRENT_TIMESTAMP
+            WHERE id=%s AND patient_id=%s
+            """,
+            (medication_id, patient["patient_id"]),
+        )
+        if cursor.rowcount == 0:
+            raise RuntimeError("找不到這筆藥物資料")
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+    notification = (
+        "【長者停用藥物通知】\n"
+        f"長者：{patient['patient_name']}\n"
+        f"藥物：{medication_name}\n"
+        f"原因：{reason}\n"
+        f"時間：{taipei_now().strftime('%Y-%m-%d %H:%M')}\n"
+        "請家屬或看護確認，必要時聯絡醫師或藥師。"
+    )
+    sent, failed = notify_elder_family(patient, notification)
+    return (
+        f"已將「{medication_name}」標記為停用。\n"
+        f"原因：{reason}\n"
+        f"通知成功：{sent}；失敗：{failed}\n"
+        "若身體持續不舒服，請儘快聯絡醫師或藥師。"
+    )
+
+
+def elder_discomfort_text(symptom, occurred_at):
+    return (
+        f"已記錄不舒服狀況：{symptom}\n"
+        f"時間：{occurred_at.strftime('%Y-%m-%d %H:%M')}\n"
+        "家屬端可在「不舒服紀錄」與「異常統計」中查看。"
+    )
+
+
 def handle_elder_extended_postback(event, action, params):
     line_user_id = get_user_id(event)
     patient = get_elder_patient_by_line_user_id(line_user_id)
@@ -2352,38 +2484,16 @@ def handle_elder_extended_postback(event, action, params):
         if mode in {"rag", "info"}:
             if not medication_is_current(medication, taipei_now().date()):
                 return reply_elder_rag_medication_picker(event, patient)
-            identities = _elder_rag_names([medication])
-            identity = identities.get(str(medication["id"]), {})
-            display_name = _elder_rag_medication_display(medication, identities)
-            payload = {
-                "patient_id": str(patient["patient_id"]),
-                "medication_id": str(medication["id"]),
-                "rag_drug_id": identity.get("drug_id"),
-                "rag_session": uuid.uuid4().hex,
-            }
+            payload, prompt = elder_rag_selection(patient, medication)
             set_operation_state(
                 line_user_id,
                 "elder_rag_chat",
                 "waiting_elder_rag_question",
                 payload,
             )
-            drug_label = display_name
-            if not identity and medication.get("dosage"):
-                drug_label += f" {medication['dosage']}"
             reply_message(
                 event.reply_token,
-                make_quick_reply_message(
-                    (
-                        f"已選擇：{drug_label}\n\n"
-                        "請直接輸入想詢問的問題，例如：\n"
-                        "・這個藥是治療什麼？\n"
-                        "・有哪些常見副作用？\n"
-                        "・可以和其他藥一起吃嗎？\n"
-                        "・出現什麼情況需要就醫？\n\n"
-                        "回答會以政府藥品仿單資料庫的 RAG 證據為準。"
-                    ),
-                    elder_rag_control_items(),
-                ),
+                make_quick_reply_message(prompt, elder_rag_control_items()),
             )
             return True
 
@@ -2461,43 +2571,14 @@ def handle_elder_extended_postback(event, action, params):
         medication_id = payload.get("medication_id")
         if not medication_id:
             raise RuntimeError("停用資料已逾時")
-        connection = get_db_connection()
-        try:
-            cursor = connection.cursor()
-            cursor.execute(
-                """
-                UPDATE medications
-                SET is_active=FALSE, end_date=COALESCE(end_date,CURRENT_DATE),
-                    updated_at=CURRENT_TIMESTAMP
-                WHERE id=%s AND patient_id=%s
-                """,
-                (medication_id, patient["patient_id"]),
-            )
-            connection.commit()
-        except Exception:
-            connection.rollback()
-            raise
-        finally:
-            connection.close()
+        text = stop_elder_medication(
+            patient,
+            medication_id,
+            payload.get("medication_name", "未命名藥物"),
+            payload.get("stop_reason", "未填寫"),
+        )
         clear_operation_state(line_user_id)
-        notification = (
-            "【長者停用藥物通知】\n"
-            f"長者：{patient['patient_name']}\n"
-            f"藥物：{payload.get('medication_name','未命名藥物')}\n"
-            f"原因：{payload.get('stop_reason','未填寫')}\n"
-            f"時間：{taipei_now().strftime('%Y-%m-%d %H:%M')}\n"
-            "請家屬或看護確認，必要時聯絡醫師或藥師。"
-        )
-        sent, failed = notify_elder_family(patient, notification)
-        reply_text(
-            event.reply_token,
-            (
-                f"已將「{payload.get('medication_name','該藥物')}」標記為停用。\n"
-                f"原因：{payload.get('stop_reason','未填寫')}\n"
-                f"通知成功：{sent}；失敗：{failed}\n"
-                "若身體持續不舒服，請儘快聯絡醫師或藥師。"
-            ),
-        )
+        reply_text(event.reply_token, text)
         return True
 
     symptom_actions = {
@@ -2514,14 +2595,7 @@ def handle_elder_extended_postback(event, action, params):
             symptom,
             symptom,
         )
-        reply_text(
-            event.reply_token,
-            (
-                f"已記錄不舒服狀況：{symptom}\n"
-                f"時間：{occurred_at.strftime('%Y-%m-%d %H:%M')}\n"
-                "家屬端可在「不舒服紀錄」與「異常統計」中查看。"
-            ),
-        )
+        reply_text(event.reply_token, elder_discomfort_text(symptom, occurred_at))
         return True
 
     if action == "elder_discomfort_other":
@@ -5777,12 +5851,11 @@ def is_private_chat(event):
     return getattr(getattr(event, "source", None), "type", None) == "user"
 
 
-def timeline_link_text(event, line_user_id, patient):
-    if not is_private_chat(event):
-        return "看診資料含健康資料，請在 Bot 私人聊天室取得連結。"
+def timeline_url(line_user_id, patient):
+    """建立一條看診資料（就診時間線）連結；未設定公開網址時回傳 None。"""
     base = public_base_url()
     if not base:
-        return "（尚未設定 PUBLIC_BASE_URL，無法產生就診時間線連結。）"
+        return None
     user = get_user(line_user_id)
     connection = get_db_connection()
     try:
@@ -5792,9 +5865,18 @@ def timeline_link_text(event, line_user_id, patient):
                     cursor, patient["patient_id"], user["id"] if user else None)
     finally:
         connection.close()
+    return f"{base}/health/timeline/{token}"
+
+
+def timeline_link_text(event, line_user_id, patient):
+    if not is_private_chat(event):
+        return "看診資料含健康資料，請在 Bot 私人聊天室取得連結。"
+    url = timeline_url(line_user_id, patient)
+    if not url:
+        return "（尚未設定 PUBLIC_BASE_URL，無法產生就診時間線連結。）"
     return (
         f"看診資料（近 {health_timeline.DEFAULT_DAYS} 天服藥、不舒服回報與心率、血氧）："
-        f"\n{base}/health/timeline/{token}\n"
+        f"\n{url}\n"
         f"連結 {health_timeline.LINK_HOURS} 小時內有效，看診時直接打開給醫師看，"
         "或用瀏覽器列印存成 PDF。請勿轉傳給其他人。"
     )
@@ -6401,6 +6483,39 @@ health_timeline.register_timeline(
 )
 
 
+LIFF_SERVICES = SimpleNamespace(
+    tz=TAIPEI_TZ,
+    now=taipei_now,
+    db=get_db_connection,
+    get_patient=get_elder_patient_by_line_user_id,
+    today_meds=lambda patient_id: list_elder_today_medications(patient_id),
+    mark_taken=mark_elder_meal_taken,
+    undo_taken=undo_elder_meal_taken,
+    taken_text=elder_taken_result_text,
+    all_meds=lambda patient_id: list_patient_medications(patient_id, active_only=False),
+    get_med=get_patient_medication,
+    is_current=medication_is_current,
+    inventory=_medication_inventory_values,
+    fmt_qty=_format_quantity,
+    med_names=_elder_rag_names,
+    med_display=_elder_medication_display,
+    rag_selection=elder_rag_selection,
+    stop_med=stop_elder_medication,
+    save_discomfort=save_elder_discomfort,
+    discomfort_text=elder_discomfort_text,
+    list_events=lambda patient_id: list_patient_calendar_events(patient_id, upcoming_only=True, limit=50),
+    get_event=get_patient_calendar_event,
+    create_event=create_patient_calendar_event,
+    update_event=update_patient_calendar_event,
+    delete_event=delete_patient_calendar_event,
+    timeline_url=timeline_url,
+    timeline_hours=health_timeline.LINK_HOURS,
+    reminders=lambda line_user_id, patient, change: reminders.liff_settings_with(
+        get_db_connection, line_user_id, person=patient, change=change),
+)
+register_liff(app, LIFF_SERVICES)
+
+
 @app.route("/", methods=["GET"])
 def home():
     headers = {"X-RAG-Memory": "enabled" if rag_enabled() else "disabled"}
@@ -6539,10 +6654,49 @@ def handle_follow(event):
     MessageEvent,
     message=TextMessageContent,
 )
+def handle_liff_receipt(event, user_id):
+    """LIFF 操作後由 liff.sendMessages 送來的文字：用 reply 回覆同格式紀錄。
+
+    只在私人聊天室處理，避免健康資料出現在群組。
+    """
+    if not is_private_chat(event):
+        return False
+    text = (event.message.text or "").strip()
+    try:
+        connection = get_db_connection()
+        try:
+            with connection:
+                with connection.cursor() as cursor:
+                    found = liff_receipts.consume(cursor, user_id, text)
+        finally:
+            connection.close()
+    except Exception:
+        app.logger.error("LIFF receipt lookup failed: %s", type(sys.exc_info()[1]).__name__)
+        return False
+    if not found:
+        return False
+    payload = found["payload"]
+    if found["kind"] == "rag":
+        set_operation_state(user_id, "elder_rag_chat", "waiting_elder_rag_question", payload)
+        reply_message(
+            event.reply_token,
+            make_quick_reply_message(found["body"], elder_rag_control_items()),
+        )
+    elif found["kind"] == "capture":
+        set_operation_state(
+            user_id, "elder_medicine_capture", "waiting_elder_prescription_image", payload)
+        reply_message(event.reply_token, camera_quick_reply_message())
+    else:
+        reply_text(event.reply_token, found["body"])
+    return True
+
+
 def handle_text_message(event):
     user_id = get_user_id(event)
 
     try:
+        if user_id and handle_liff_receipt(event, user_id):
+            return
         if master_roles.handle_text(event):
             return
         user = get_user(user_id) if user_id else None
