@@ -48,3 +48,10 @@ MED_TEST_DSN="dbname=<可丟棄的測試庫>" python -m pytest tests/liff/test_l
 ```
 
 `test_liff_db.py` 每次都會建立新的 schema，結束後刪除。不要指向正式資料庫。
+
+## 上線紀錄
+
+- 2026-12-21：PR #23 合併到 `master`（merge commit `7c2d80a`）。測試：`pytest` 193 passed、12 skipped，含本機可丟棄 PostgreSQL 的 SQL 測試；也用真的 `app.py` 對空白測試庫做過冒煙測試。只用合成資料。
+  - Render 部署狀態：從 GitHub 看不到，請在 Render 核對 Live commit 是否為 `7c2d80a` 或之後的提交，並確認 `GET /` 的 `X-Deploy-Commit`。
+  - 在設定 `LIFF_ID` 並執行 `publish_elder_liff --apply` 之前，長者看到的主選單不變。這次部署只新增 `/liff` 路由與 `liff_chat_receipts` 資料表。
+  - 待驗證：LINE Developers 的 LIFF 設定與 scope、Render 環境變數、子網域 DNS 與 SSL；用手機的 LINE 實際操作四個頁面；確認聊天室回條會出現；重新發佈主選單後確認長者的選單已更新。
