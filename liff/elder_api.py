@@ -172,6 +172,7 @@ def medications_payload(svc, patient):
                 if remaining is not None and total else None
             ),
             "expected_end": str(inventory["expected_end_date"]) if inventory.get("expected_end_date") else None,
+            "days_left": (inventory["expected_end_date"] - today).days if inventory.get("expected_end_date") else None,
             "basis": inventory.get("basis") or "",
         }
         if svc.is_current(medication, today):

@@ -69,3 +69,23 @@ h1{font-size:22px;margin:4px 2px 0}
 .toast{position:fixed;left:50%;bottom:16%;transform:translateX(-50%);background:#000d;color:#fff;padding:9px 15px;border-radius:10px;font-size:15px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9;max-width:88vw;text-align:center}
 .toast.on{opacity:1}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#e6e8eb;border-radius:12px;padding:4px}
+.tabs button{border:0;background:none;border-radius:9px;padding:10px 4px;font-size:17px;font-weight:700;color:var(--mut);display:flex;gap:6px;align-items:center;justify-content:center}
+.tabs button[aria-selected="true"]{background:#fff;color:var(--ink);box-shadow:0 1px 2px #0002}
+.sh{margin:10px 2px -2px;font-size:15px;color:var(--mut);font-weight:700;letter-spacing:.02em}
+.drugcard{padding:16px}
+.dname{font-size:21px!important;line-height:1.3}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:10px 14px;margin:14px 0 4px;padding:12px;background:var(--tile);border-radius:10px;font-size:17px}
+.facts dt{color:var(--mut);font-size:15px;padding-top:2px;white-space:nowrap}
+.facts dd{margin:0;color:var(--ink)}
+.facts .meter{margin:8px 0 0;background:#dfe2e6}
+.drugcard.low .facts{background:var(--todo-bg)}
+.drugcard.low .meter div{background:#d9822b}
+.lowtxt{color:var(--todo-ink);font-weight:700}
+.acts{display:flex;align-items:center;gap:10px;margin-top:12px}
+.acts .go{flex:1}
+.go.soft{font-size:17px;padding:12px}
+.link{border:0;background:none;color:var(--mut);text-decoration:underline;font-size:16px;padding:10px 6px;flex:none}
+.foot{margin-top:10px;font-size:13px;color:#888}
+.fold{width:100%;margin-top:6px;border:1px dashed #c8ccd1;background:none;border-radius:12px;padding:12px;font-size:16px;color:var(--mut);display:flex;justify-content:center;gap:6px;align-items:center}
+.muted{background:#fafbfc;color:var(--mut)}
