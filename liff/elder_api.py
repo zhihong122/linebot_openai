@@ -455,9 +455,30 @@ def register_liff(app, svc):
             svc.delete_event(item["id"], patient["patient_id"])
             ticket = receipt(line_user_id, f"刪除行程：{title}", "text", f"已刪除行程：{title}")
         else:
-            starts_at = not_past(_parse_local(body.get("starts_at"), svc.tz))
-            svc.update_event(item["id"], patient["patient_id"], "starts_at", starts_at)
-            text = f"行程日期時間修改完成。\n{title}\n時間：{starts_at.strftime('%Y-%m-%d %H:%M')}"
+            changes = []
+            if "title" in body:
+                new_title = _text(body.get("title"), 40, "行程名稱")
+                if new_title != title:
+                    changes.append(("title", new_title))
+                    title = new_title
+            if "location" in body:
+                location = body.get("location")
+                location = " ".join(location.split())[:100] if isinstance(location, str) else ""
+                if location != (item.get("location") or ""):
+                    changes.append(("location", location or None))
+            starts_at = None
+            if "starts_at" in body:
+                starts_at = _parse_local(body.get("starts_at"), svc.tz)
+                old = item["starts_at"]
+                old = (old if old.tzinfo else old.replace(tzinfo=svc.tz)).astimezone(svc.tz)
+                if starts_at != old:
+                    changes.append(("starts_at", not_past(starts_at)))
+            if not changes:
+                raise ApiError("沒有要修改的內容")
+            for field, value in changes:
+                svc.update_event(item["id"], patient["patient_id"], field, value)
+            when = (starts_at or item["starts_at"]).astimezone(svc.tz) if (starts_at or item["starts_at"]).tzinfo else (starts_at or item["starts_at"])
+            text = f"行程修改完成。\n{title}\n時間：{when.strftime('%Y-%m-%d %H:%M')}"
             ticket = receipt(line_user_id, f"修改行程：{title}", "text", text)
         return {"receipt": ticket, "calendar": calendar_payload(svc, patient)}
 

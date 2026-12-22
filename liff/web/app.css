@@ -186,4 +186,13 @@ main{max-width:560px;margin:0 auto;padding-bottom:calc(32px + env(safe-area-inse
 .toast{position:fixed;left:50%;bottom:14%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:11px 16px;border-radius:12px;font-size:15px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:30;max-width:90vw;text-align:center}
 .toast.on{opacity:1}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
-.fm input[readonly]{background:#f3f4f6;color:#555}
+
+/* 其他頁（問藥・拍藥袋、行事曆）：長條目錄，換行，不藏後面的 */
+.nav.chips{display:flex;flex-wrap:wrap;gap:6px;padding:10px;border-bottom:2px solid var(--fc)}
+.nav.chips button{flex:1 1 auto;flex-direction:row;justify-content:flex-start;gap:6px;min-height:46px;padding:4px 12px 4px 4px;font-size:15px;font-weight:500;border-radius:12px}
+.nav.chips img{width:34px;height:34px;border-radius:8px;background:#fff}
+.nav.chips em{font-style:normal;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:10px;background:#e5e7eb;font-size:12px;color:#333;flex:none}
+.nav.chips button.on{background:var(--fc);border-color:var(--fc);color:#fff;font-weight:700;box-shadow:none}
+.nav.chips button.on em{background:#fff;color:var(--fc)}
+.lf{position:sticky;bottom:0;padding:8px 14px calc(10px + env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line);margin-top:12px;z-index:4}
+.home{width:100%;border:2px solid var(--fc);background:#fff;color:var(--fc);border-radius:12px;padding:11px;font-size:17px;font-weight:700}

@@ -159,6 +159,11 @@ class ElderApi(unittest.TestCase):
         self.assertEqual(self.call("DELETE", "calendar/other-family-event").status_code, 404)
         self.assertEqual(self.call("PATCH", "calendar/e1", {"starts_at": "2027-01-08T10:00"}).status_code, 200)
         self.svc.update_event.assert_called_once()
+        self.svc.update_event.reset_mock()
+        response = self.call("PATCH", "calendar/e1", {"title": "心臟科回診", "starts_at": "2026-12-24T09:30"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([c.args[2] for c in self.svc.update_event.call_args_list], ["title"])
+        self.assertEqual(self.call("PATCH", "calendar/e1", {"starts_at": "2026-12-24T09:30"}).status_code, 400)
         self.assertEqual(self.call("DELETE", "calendar/e1").status_code, 200)
 
     def test_reminder_toggle_validates_change(self):

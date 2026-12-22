@@ -65,14 +65,24 @@
 
   /* ---------- 共用版面：頁首、目錄、區塊 ---------- */
   let spyOff = null;
-  function layout(page, sub, nav, body) {
+  // style：'tiles'＝今日用藥、我的藥物（頁首＋格子目錄）；'chips'＝其他頁（目錄是會換行的長條按鈕，下方有回到主選單）
+  function layout(page, sub, nav, body, style = 'tiles') {
     const [name, icon, color] = PAGE[page];
     document.documentElement.style.setProperty('--fc', color);
     document.title = name;
-    const cols = nav.length <= 3 ? nav.length : nav.length;
-    const navHtml = nav.length ? `<nav class="nav" style="grid-template-columns:repeat(${cols},1fr)" aria-label="這一頁的部分">${nav.map((n, i) =>
-      `<button data-j="${i}" class="${n.st || ''} ${nav.length <= 2 ? 'wide' : ''}">${img(n.ic)}<span class="no">${i + 1}</span>${esc(n.t)}${n.st === 'now' ? '<span class="badge">現在</span>' : n.st === 'done' ? '<span class="badge ok">✓</span>' : ''}</button>`).join('')}</nav>` : '';
-    app.innerHTML = `<header class="top">${img(icon)}<div><b>${esc(name)}</b><small>${esc(sub)}</small></div></header>${navHtml}${body}`;
+    const badge = n => n.st === 'now' ? '<span class="badge">現在</span>' : n.st === 'done' ? '<span class="badge ok">✓</span>' : '';
+    let navHtml = '';
+    if (nav.length && style === 'chips') {
+      navHtml = `<nav class="nav chips" aria-label="這一頁的部分">${nav.map((n, i) =>
+        `<button data-j="${i}" class="${n.st || ''}">${img(n.ic)}<em>${i + 1}</em><span>${esc(n.t)}</span>${badge(n)}</button>`).join('')}</nav>`;
+    } else if (nav.length) {
+      navHtml = `<nav class="nav" style="grid-template-columns:repeat(${nav.length},1fr)" aria-label="這一頁的部分">${nav.map((n, i) =>
+        `<button data-j="${i}" class="${n.st || ''} ${nav.length <= 2 ? 'wide' : ''}">${img(n.ic)}<span class="no">${i + 1}</span>${esc(n.t)}${badge(n)}</button>`).join('')}</nav>`;
+    }
+    const head = style === 'chips' ? '' : `<header class="top">${img(icon)}<div><b>${esc(name)}</b><small>${esc(sub)}</small></div></header>`;
+    const foot = style === 'chips' ? '<div class="lf"><button class="home" id="home"><i class="ti ti-layout-grid" aria-hidden="true"></i> 回到主選單</button></div>' : '';
+    app.innerHTML = `${head}${navHtml}${body}${foot}`;
+    const home = $('#home'); if (home) home.onclick = () => liff.closeWindow();
     $$('.nav [data-j]').forEach(b => b.onclick = () => document.getElementById('sx' + b.dataset.j).scrollIntoView({behavior: 'smooth', block: 'start'}));
     if (spyOff) spyOff();
     if (nav.length) {
@@ -159,7 +169,7 @@
         section(0, nav[0], `<div class="hint">拍藥袋或處方箋，系統會讀出藥名、比對政府的藥品仿單，再回答問題。按下去會回到聊天室，用 LINE 的相機拍。</div>
           <div class="two"><button class="go" data-cap="1"><i class="ti ti-camera" aria-hidden="true"></i>打開相機</button><button class="sec" data-cap="2">從相簿選</button></div>`, '拍照 → 認出是哪顆藥 → 直接問') +
         section(1, nav[1], `<div class="hint">選一顆藥，會回到聊天室，直接打字問，可以一直追問。</div>` +
-          (on.map(d => `<button class="pick" data-ask="${esc(d.id)}"><span class="pi"><b>${esc(d.name)}</b><small>${esc(d.generic)}${d.generic && d.dosage ? '・' : ''}${esc(d.dosage)}</small></span><span class="go-txt">問這顆 ›</span></button>`).join('') || '<div class="empty">目前沒有使用中的藥物</div>'), `使用中 ${on.length} 種`));
+          (on.map(d => `<button class="pick" data-ask="${esc(d.id)}"><span class="pi"><b>${esc(d.name)}</b><small>${esc(d.generic)}${d.generic && d.dosage ? '・' : ''}${esc(d.dosage)}</small></span><span class="go-txt">問這顆 ›</span></button>`).join('') || '<div class="empty">目前沒有使用中的藥物</div>'), `使用中 ${on.length} 種`), 'chips');
       $$('[data-cap]').forEach(b => b.onclick = async () => {
         busy(b, true);
         try { const r = await api('POST', 'capture'); await backToChat(r.receipt, '請回到聊天室，直接傳送藥袋照片'); }
@@ -253,12 +263,12 @@
     let other = false, otherText = '';
     const draw = () => {
       const n = chosen.size + (other ? 1 : 0);
-      layout('sick', '可以選很多個，最後按送出', [], `<p class="ask">哪裡不舒服？</p>
+      layout('sick', '', [], `<p class="ask">哪裡不舒服？可以選很多個，最後按送出。</p>
         <div class="tiles">${SYMPTOMS.map(([s, ic]) => `<button class="tile" data-sym="${esc(s)}" aria-pressed="${chosen.has(s)}">${img(ic)}<b>${esc(s)}</b></button>`).join('')}
           <button class="tile" id="other" aria-pressed="${other}">${img('ds_4')}<b>其他問題</b></button></div>
         <div class="pad">${other ? `<div class="fm"><input id="otherText" maxlength="100" placeholder="例如：胸悶、皮膚癢" aria-label="其他不舒服" autocomplete="off" value="${esc(otherText)}"></div>` : ''}
           <div class="note err" id="hint"></div><button class="go" id="send">送出${n ? `（${n} 項）` : ''}</button>
-          <p class="note">胸痛、呼吸困難、意識不清等緊急狀況，請直接撥打 119 或使用圖文選單的「緊急求助」。</p></div>`);
+          <p class="note">胸痛、呼吸困難、意識不清等緊急狀況，請直接撥打 119 或使用圖文選單的「緊急求助」。</p></div>`, 'chips');
       const t = $('#otherText'); if (t) t.oninput = () => { otherText = t.value; };
       $$('[data-sym]').forEach(b => b.onclick = () => { const s = b.dataset.sym; chosen.has(s) ? chosen.delete(s) : chosen.add(s); keepScroll(draw); });
       $('#other').onclick = () => { other = !other; keepScroll(draw); if (other) $('#otherText').focus(); };
@@ -326,8 +336,8 @@
       const st = {title: e ? e.title : '', location: e ? e.location : '', dt: e ? e.starts_at : `${minDay}T09:00`, confirm: false, err: ''};
       if (!e) { const x = new Date(minDay + 'T09:00'); x.setDate(x.getDate() + 1); st.dt = `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T09:00`; }
       sheet(() => `<div class="dph"><b>${e ? '修改行程' : '新增行程'}</b><button data-x aria-label="關閉">✕</button></div>
-        <div class="fm"><label>行程名稱<input id="edTitle" maxlength="40" placeholder="例如：回診、領藥" value="${esc(st.title)}" ${e ? 'readonly' : ''}></label>
-          ${e ? '' : `<label>地點（可不填）<input id="edPlace" maxlength="100" value="${esc(st.location)}"></label>`}
+        <div class="fm"><label>行程名稱<input id="edTitle" maxlength="40" placeholder="例如：回診、領藥" value="${esc(st.title)}"></label>
+          <label>地點（可不填）<input id="edPlace" maxlength="100" value="${esc(st.location)}"></label>
           <div><b style="font-weight:500">日期時間</b></div><button class="dtf" data-f><i class="ti ti-calendar" aria-hidden="true"></i><span>${fmtDT(st.dt)}</span><small>點這裡選日子和時間</small></button></div>
         <div class="note err">${esc(st.err)}</div>
         ${e && st.confirm ? `<div class="warn">確定刪除「${esc(e.title)}」？<div class="two"><button class="sec" data-nc>不要刪</button><button class="go red sm" data-dl>確認刪除</button></div></div>` : ''}
@@ -346,7 +356,14 @@
           st.title = st.title.trim();
           if (!st.title) { st.err = '請先填行程名稱'; render(); return; }
           close();
-          if (e) change('PATCH', `calendar/${encodeURIComponent(e.id)}`, {starts_at: st.dt});
+          if (e) {
+            const diff = {};
+            if (st.title !== e.title) diff.title = st.title;
+            if (st.location.trim() !== (e.location || '')) diff.location = st.location.trim();
+            if (st.dt !== e.starts_at) diff.starts_at = st.dt;
+            if (!Object.keys(diff).length) { toast('沒有修改'); return; }
+            change('PATCH', `calendar/${encodeURIComponent(e.id)}`, diff);
+          }
           else change('POST', 'calendar', {title: st.title, location: st.location.trim(), starts_at: st.dt});
         };
       });
@@ -354,7 +371,7 @@
     const change = async (method, path, body) => {
       try {
         const r = await api(method, path, body); data = r.calendar; sendReceipt(r.receipt);
-        toast(method === 'DELETE' ? '已刪除行程' : method === 'POST' ? '已加入行程' : '已修改時間');
+        toast(method === 'DELETE' ? '已刪除行程' : method === 'POST' ? '已加入行程' : '已修改行程');
       } catch (e) { toast(e.message); }
       keepScroll(draw);
     };
@@ -370,7 +387,7 @@
       layout('calendar', data.patient_name, nav,
         section(0, nav[0], '<button class="go" id="add">＋ 新增行程</button>' + (cards || '<div class="empty">目前沒有行程，按上面「新增行程」</div>'), `${ev.length} 個行程・點「修改」可以改時間或刪除`) +
         section(1, nav[1], fu.map(e => `<div class="remind"><b>${e.days_left === 0 ? '今天' : e.days_left + ' 天後'}</b><div>${esc(e.title)}<br>${fmtDT(e.starts_at)}<br>${esc(e.location || '地點未填寫')}</div></div>`).join('') || '<div class="empty">目前沒有回診單建立的回診提醒</div>', '回診前一天會在聊天室提醒') +
-        section(2, nav[2], '<div class="hint">近 7 天的服藥、不舒服回報、心率、血氧。看診時打開給醫師看。</div><button class="go" id="visit">打開看診資料</button>', '給醫師看'));
+        section(2, nav[2], '<div class="hint">近 7 天的服藥、不舒服回報、心率、血氧。看診時打開給醫師看。</div><button class="go" id="visit">打開看診資料</button>', '給醫師看'), 'chips');
       $('#add').onclick = () => edit(null);
       $$('[data-edit]').forEach(b => b.onclick = () => edit(data.events.find(e => e.id === b.dataset.edit)));
       $('#visit').onclick = async e => {
