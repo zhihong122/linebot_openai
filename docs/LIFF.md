@@ -58,3 +58,7 @@ MED_TEST_DSN="dbname=<可丟棄的測試庫>" python -m pytest tests/liff/test_l
   - Render 部署狀態：從 GitHub 看不到，請在 Render 核對 Live commit 是否為 `7c2d80a` 或之後的提交，並確認 `GET /` 的 `X-Deploy-Commit`。
   - 在設定 `LIFF_ID` 並執行 `publish_elder_liff --apply` 之前，長者看到的主選單不變。這次部署只新增 `/liff` 路由與 `liff_chat_receipts` 資料表。
   - 待驗證：LINE Developers 的 LIFF 設定與 scope、Render 環境變數、子網域 DNS 與 SSL；用手機的 LINE 實際操作四個頁面；確認聊天室回條會出現；重新發佈主選單後確認長者的選單已更新。
+- 2026-12-23：PR #24 合併到 `master`（merge commit `c857fff`）。內容：今日用藥改成只顯示現在要吃的藥，用一張大卡片；問藥併入我的藥物；新增拍藥袋頁 `/capture`，在頁面選相機或相簿後上傳；問藥・拍藥袋、不舒服回報、行事曆改用 B 原型版面；每頁最下面有「回到主選單」；未回報通知一律送給家屬與看護，長者只能關本人提醒，排程每輪自動替所有長者建立設定。測試：`pytest` 197 passed、12 skipped，只用合成資料。
+  - Render 部署狀態：從 GitHub 看不到，請在 Render 核對 Live commit。
+  - 若服藥提醒排程（`MED_REMINDERS_ENABLED=true`）已在執行，這次部署後所有有效長者都會被納入，家屬與看護開始收到未回報通知，LINE 推播用量會增加。
+  - 待辦：2500x1686 的 `static/paitent/elder_main_menu_b.jpg`（右上改成「拍藥袋」）；LIFF 設定與環境變數；真機測試相機／相簿上傳；綁定時的同意文字與流程。
