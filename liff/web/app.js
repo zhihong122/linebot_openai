@@ -1,5 +1,5 @@
 /* 安心藥管家：長者端 LIFF 頁面
- * 頁面：/liff/today（今日用藥：看藥＋按吃了）、/liff/ask（問藥・拍藥袋）、/liff/mine（我的藥物）、
+ * 頁面：/liff/today（今日用藥：現在要吃的藥＋我吃了）、/liff/mine（我的藥物，含問藥・拍藥袋；/liff/ask 同頁）、
  *       /liff/sick（不舒服回報）、/liff/calendar（行事曆）
  * 每頁用主選單同一張圖示；有多個部分時，頂端是編號目錄，每個部分有色帶標題列。
  * 所有 API 都帶 ID token，後端驗證後才知道是誰；前端不傳 userId 或 patient_id。
@@ -15,7 +15,6 @@
   const SLOT_ICON = {breakfast: 'rp_0', lunch: 'td_1', dinner: 'td_2', bedtime: 'td_3', other: 'td_4'};
   const PAGE = {
     today: ['今日用藥', 'main_0', '#1f6f8b'],
-    ask: ['問藥・拍藥袋', 'main_ask', '#384eb4'],
     mine: ['我的藥物', 'main_1', '#2a63c4'],
     sick: ['不舒服回報', 'main_3', '#0f7f6e'],
     calendar: ['行事曆', 'main_4', '#1f5fa8'],
@@ -102,43 +101,55 @@
     ${body ? `<div class="sxb">${body}</div>` : ''}</section>`;
   const keepScroll = draw => { const y = window.scrollY; draw(); window.scrollTo(0, y); };
 
-  /* ---------- 1 今日用藥：看藥＋按吃了 ---------- */
+  /* ---------- 1 今日用藥：一次只看「現在要吃的藥」 ----------
+   * 長者打開只看到一張大卡片：現在要吃哪一餐、吃哪幾顆、一顆大按鈕「我吃了」。
+   * 其他時段縮成下面幾行狀態，點了才展開。 */
   function pageToday() {
-    let data = null, undo = null, first = true;
+    let data = null, undo = null, openSlot = null;
+    const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+    const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+    const drugs = s => `<ul class="dl">${s.items.map(x => `<li class="${x.status === 'taken' ? 'y' : ''}"><b>${esc(x.name)}</b><span>${esc(x.dose)}${x.relation ? `<small>${esc(x.relation)}</small>` : ''}</span></li>`).join('')}</ul>`;
     const draw = () => {
-      const slots = data.slots;
-      const cur = slots.find(s => s.items.length && !s.taken);
-      const nav = slots.map(s => ({t: s.name, ic: SLOT_ICON[s.slot], st: !s.items.length ? 'none' : s.taken ? 'done' : s === cur ? 'now' : ''}));
-      nav.push({t: '今日紀錄', ic: 'td_4'});
-      const body = slots.map((s, i) => {
-        if (!s.items.length) return section(i, nav[i], '', '今天沒有');
+      const slots = data.slots.filter(s => s.items.length);
+      const justDone = undo && slots.find(s => s.slot === undo.slot);
+      const next = slots.find(s => !s.taken);
+      const hero = justDone || next;
+      let heroHtml;
+      if (!slots.length) heroHtml = `<section class="hero none"><b class="ht">今天沒有要吃的藥</b></section>`;
+      else if (!hero) heroHtml = `<section class="hero done">${img('td_4')}<b class="ht">今天的藥都吃完了</b><p>✓ 做得很好</p></section>`;
+      else if (hero.taken) {
+        const at = hero.items.map(x => x.taken_at).filter(Boolean).sort().pop();
+        heroHtml = `<section class="hero done">${img(SLOT_ICON[hero.slot])}<b class="ht">${esc(hero.name)}的藥吃好了</b><p>✓ ${esc(at || '')} 已記錄</p>
+          ${undo ? '<button class="undo big" id="undo">按錯了，還沒吃</button>' : ''}</section>`;
+      } else {
+        const late = hero.time && nowMin() > mins(hero.time) + 30;
+        const soon = !hero.time || nowMin() >= mins(hero.time) - 60;
+        const lead = late ? '還沒吃' : soon ? '現在要吃' : '下一次吃';
+        heroHtml = `<section class="hero todo"><div class="hh">${img(SLOT_ICON[hero.slot])}<div><small>${lead}</small><b class="ht">${esc(hero.name)}的藥</b>${hero.time ? `<span class="htime">${esc(hero.time)}${late ? '・已經過了時間' : ''}</span>` : ''}</div></div>
+          ${drugs(hero)}<button class="eat" data-take="${esc(hero.slot)}">✓ 我吃了</button></section>`;
+      }
+      const rest = data.slots.filter(s => s !== hero).map(s => {
         const at = s.items.map(x => x.taken_at).filter(Boolean).sort().pop();
-        const rows = s.items.map(x => `<div class="mrow ${x.status === 'taken' ? 'done' : 'todo'}"><div class="mi"><b>${esc(x.name)}</b>
-            <span>${esc(x.dose)}${x.relation ? '・' + esc(x.relation) : ''}</span>${x.instructions ? `<small>${esc(x.instructions)}</small>` : ''}</div>
-            <span class="tag">${x.status === 'taken' ? '✓ 已吃 ' + esc(x.taken_at || '') : '還沒吃'}</span></div>`).join('');
-        const foot = s.taken
-          ? `<div class="ok">✓ ${esc(s.name)}的藥已吃 ${esc(at || '')}${undo && undo.slot === s.slot ? '<button class="undo" id="undo">按錯了，復原</button>' : ''}</div>`
-          : `<button class="go" data-take="${esc(s.slot)}">${esc(s.name)}的藥都吃了</button>`;
-        const note = s.taken ? `已吃 ${esc(at || '')}` : `${s === cur ? '<span class="nowtag">現在</span>' : ''}${esc(s.time || '')}・${s.items.length} 種・還沒吃`;
-        return section(i, nav[i], rows + foot, note);
+        const st = !s.items.length ? '<em class="n0">沒有藥</em>' : s.taken ? `<em class="ok1">✓ 已吃 ${esc(at || '')}</em>` : `<em class="w">${esc(s.time || '')} 還沒吃</em>`;
+        const open = openSlot === s.slot && s.items.length;
+        return `<li class="${!s.items.length ? 'off' : ''}"><button class="row" data-open="${esc(s.slot)}" ${s.items.length ? '' : 'disabled'} aria-expanded="${!!open}">${img(SLOT_ICON[s.slot])}<b>${esc(s.name)}</b>${st}</button>
+          ${open ? `<div class="more">${drugs(s)}${s.taken ? '' : `<button class="go" data-take="${esc(s.slot)}">${esc(s.name)}的藥我吃了</button>`}</div>` : ''}</li>`;
       }).join('');
-      const taken = slots.flatMap(s => s.items.filter(x => x.taken_at).map(x => `<div class="sr"><b>${esc(s.name)}</b><span>${esc(x.name)}</span><em class="y">${esc(x.taken_at)}</em></div>`)).join('');
-      layout('today', `${data.patient_name}・${data.date}`, nav, body + section(slots.length, nav[slots.length], taken || '<div class="empty">今天還沒有登記吃藥</div>', '今天已經吃了的藥'));
+      layout('today', `${data.patient_name}・${data.date}`, [], `${heroHtml}<section class="others"><h3>今天其他時間</h3><ul>${rest}</ul></section>`);
       $$('[data-take]').forEach(b => b.onclick = () => take(b, b.dataset.take));
+      $$('[data-open]').forEach(b => b.onclick = () => { openSlot = openSlot === b.dataset.open ? null : b.dataset.open; keepScroll(draw); });
       const u = $('#undo'); if (u) u.onclick = () => revert(u);
-      if (first) { first = false; const i = slots.indexOf(cur); if (i > 0) document.getElementById('sx' + i).scrollIntoView({block: 'start'}); }
     };
     const take = async (button, slot) => {
       if (undo) await flush();
       busy(button, true);
       try {
         const r = await api('POST', `today/${slot}/taken`);
-        data = r.today;
+        data = r.today; openSlot = null;
         const mine = {slot, ids: r.undo.schedule_ids, at: r.undo.taken_at, receipt: r.receipt};
         mine.timer = setTimeout(() => { if (undo === mine) flush(); }, UNDO_MS);
         undo = mine;
-        keepScroll(draw);
-        toast('已記錄，按錯可以復原');
+        window.scrollTo(0, 0); draw();
       } catch (e) { toast(e.message); busy(button, false); }
     };
     const flush = async () => {
@@ -153,7 +164,7 @@
       clearTimeout(mine.timer); undo = null; busy(button, true);
       try {
         const r = await api('POST', `today/${mine.slot}/undo`, {schedule_ids: mine.ids, taken_at: mine.at, receipt_id: mine.receipt && mine.receipt.id});
-        data = r.today; toast('已復原，這一餐還沒吃');
+        data = r.today; toast('已改回還沒吃');
       } catch (e) { toast(e.message); }
       keepScroll(draw);
     };
@@ -161,33 +172,9 @@
     api('GET', 'today').then(r => { data = r; draw(); }).catch(e => fail(e.message));
   }
 
-  /* ---------- 2 問藥・拍藥袋 ---------- */
-  function pageAsk() {
-    const nav = [{t: '拍新的藥袋', ic: 'mymed_3'}, {t: '問現在吃的藥', ic: 'mymed_1'}];
-    const draw = meds => {
-      const on = meds.current.filter(d => !d.upcoming);
-      layout('ask', meds.patient_name, nav,
-        section(0, nav[0], `<div class="hint">拍藥袋或處方箋，系統會讀出藥名、比對政府的藥品仿單，再回答問題。按下去會回到聊天室，用 LINE 的相機拍。</div>
-          <div class="two"><button class="go" data-cap="1"><i class="ti ti-camera" aria-hidden="true"></i>打開相機</button><button class="sec" data-cap="2">從相簿選</button></div>`, '拍照 → 認出是哪顆藥 → 直接問') +
-        section(1, nav[1], `<div class="hint">選一顆藥，會回到聊天室，直接打字問，可以一直追問。</div>` +
-          (on.map(d => `<button class="pick" data-ask="${esc(d.id)}"><span class="pi"><b>${esc(d.name)}</b><small>${esc(d.generic)}${d.generic && d.dosage ? '・' : ''}${esc(d.dosage)}</small></span><span class="go-txt">問這顆 ›</span></button>`).join('') || '<div class="empty">目前沒有使用中的藥物</div>'), `使用中 ${on.length} 種`), 'chips');
-      $$('[data-cap]').forEach(b => b.onclick = async () => {
-        busy(b, true);
-        try { const r = await api('POST', 'capture'); await backToChat(r.receipt, '請回到聊天室，直接傳送藥袋照片'); }
-        catch (e) { toast(e.message); } busy(b, false);
-      });
-      $$('[data-ask]').forEach(b => b.onclick = async () => {
-        busy(b, true);
-        try { const r = await api('POST', `medications/${encodeURIComponent(b.dataset.ask)}/ask`); await backToChat(r.receipt, '請回到聊天室，直接打字問'); }
-        catch (e) { toast(e.message); } busy(b, false);
-      });
-    };
-    api('GET', 'medications').then(draw).catch(e => fail(e.message));
-  }
-
-  /* ---------- 3 我的藥物：我的藥・還剩多少／用藥管理 ---------- */
+  /* ---------- 2 我的藥物（含問藥・拍藥袋）：我的藥／用藥管理 ---------- */
   function pageMine() {
-    const nav = [{t: '我的藥・還剩多少', ic: 'mymed_0'}, {t: '用藥管理', ic: 'mymed_4'}];
+    const nav = [{t: '我的藥・問藥', ic: 'mymed_0'}, {t: '用藥管理', ic: 'mymed_4'}];
     let meds = null, rem = null, today = null, stopId = null, reason = null, offConfirm = false, showStop = false;
     const md = s => { const [, m, d] = s.split('-'); return `${+m}/${+d}`; };
     const card = d => {
@@ -198,7 +185,8 @@
         <div class="kv">${d.indication ? `<span>治什麼</span><b>${esc(d.indication)} <small>（仿單）</small></b>` : ''}<span>怎麼吃</span><b>${esc(d.instructions || '請看藥袋')}</b></div>
         <div class="left ${low ? 'low' : ''}"><div class="lt2"><span>還剩</span><b class="${low ? 'low' : ''}">${d.remaining != null ? `${esc(d.remaining)} ${esc(d.unit)}` : '不知道'}</b>${d.total != null ? `<small>／共 ${esc(d.total)} ${esc(d.unit)}</small>` : ''}</div>
           ${d.percent != null ? `<div class="meter"><div style="width:${d.percent}%"></div></div>` : ''}<small>${until}</small></div>
-        ${d.dispense_date ? `<small class="meta">開藥日期 ${esc(d.dispense_date)}</small>` : ''}</div>`;
+        ${d.dispense_date ? `<small class="meta">開藥日期 ${esc(d.dispense_date)}</small>` : ''}
+        ${d.upcoming ? '' : `<button class="go sm askbtn" data-ask="${esc(d.id)}"><i class="ti ti-message-question" aria-hidden="true"></i>問這顆藥</button>`}</div>`;
     };
     const manage = () => {
       const h = (ic, t) => `<div class="h2">${img(ic)}<b>${t}</b></div>`;
@@ -231,12 +219,23 @@
       const off = meds.stopped.length ? '<div class="h2" style="margin-top:4px"><b style="color:#777">已經不吃的藥</b></div>' +
         meds.stopped.map(d => `<div class="offrow"><b>${esc(d.name)}</b>${d.dispense_date ? `・${esc(d.dispense_date)} 開藥` : ''}</div>`).join('') : '';
       const lowN = on.filter(d => d.days_left != null && d.days_left <= 7).length;
+      const cam = `<div class="camrow">${img('mymed_3')}<div><b>有新的藥？</b><small>拍藥袋，系統會認出是哪顆藥，再直接問</small></div><button class="go sm" id="capture">拍藥袋</button></div>`;
       layout('mine', meds.patient_name, nav,
-        section(0, nav[0], list + off, `使用中 ${on.length} 種${lowN ? `・${lowN} 種快吃完了` : ''}`) +
+        section(0, nav[0], cam + list + off, `使用中 ${on.length} 種${lowN ? `・${lowN} 種快吃完了` : ''}・按「問這顆藥」直接問`) +
         section(1, nav[1], manage(), '服藥時間、提醒、停用藥物、通知對象'));
       bind();
     };
     const bind = () => {
+      $$('[data-ask]').forEach(b => b.onclick = async () => {
+        busy(b, true);
+        try { const r = await api('POST', `medications/${encodeURIComponent(b.dataset.ask)}/ask`); await backToChat(r.receipt, '請回到聊天室，直接打字問'); }
+        catch (e) { toast(e.message); } busy(b, false);
+      });
+      $('#capture').onclick = async e => {
+        const b = e.currentTarget; busy(b, true);
+        try { const r = await api('POST', 'capture'); await backToChat(r.receipt, '請回到聊天室，直接傳送藥袋照片'); }
+        catch (err) { toast(err.message); } busy(b, false);
+      };
       $$('[data-stop]').forEach(b => b.onclick = () => { stopId = b.dataset.stop; reason = null; keepScroll(draw); });
       $$('[data-reason]').forEach(b => b.onclick = () => { reason = b.dataset.reason; keepScroll(draw); });
       $$('[data-cancel]').forEach(b => b.onclick = () => { stopId = null; keepScroll(draw); });
@@ -405,7 +404,8 @@
     api('GET', 'calendar').then(r => { data = r; draw(); }).catch(e => fail(e.message));
   }
 
-  const PAGES = {today: pageToday, ask: pageAsk, mine: pageMine, sick: pageSick, calendar: pageCalendar};
+  // 問藥・拍藥袋已合併進我的藥物；舊的 /ask 網址也開我的藥物。
+  const PAGES = {today: pageToday, ask: pageMine, mine: pageMine, sick: pageSick, calendar: pageCalendar};
 
   async function start() {
     if (!LIFF_ID || LIFF_ID === '__LIFF_ID__') return fail('LIFF 尚未設定，請聯絡管理員。');
