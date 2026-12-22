@@ -8,6 +8,15 @@
   'use strict';
   const app = document.getElementById('app');
   const LIFF_ID = app.dataset.liffId;
+  // 同一個視窗再開一次頁面時（示範檔、重新整理），舊頁面的計時器不能再畫到畫面上。
+  const GEN = (window.__liffGen = (window.__liffGen || 0) + 1);
+  const alive = () => window.__liffGen === GEN;
+  // 關頁面前要先送出的東西（例如「我吃了」還在可改回時間內的聊天室紀錄）。
+  let beforeClose = null;
+  async function closePage() {
+    if (beforeClose) { const f = beforeClose; beforeClose = null; await f(); }
+    liff.closeWindow();
+  }
   const UNDO_MS = 6000;
   const WD = '日一二三四五六';
   const REASONS = ['服用後不舒服', '醫師指示停用', '暫時沒有服用'];
@@ -58,7 +67,7 @@
     try { await liff.sendMessages([{type: 'text', text: receipt.text}]); return true; } catch (_) { return false; }
   }
   async function backToChat(receipt, fallback) {
-    if (await sendReceipt(receipt)) { liff.closeWindow(); return; }
+    if (await sendReceipt(receipt)) { closePage(); return; }
     toast(fallback || '請回到聊天室繼續');
   }
 
@@ -66,6 +75,7 @@
   let spyOff = null;
   // style：'tiles'＝今日用藥、我的藥物（頁首＋格子目錄）；'chips'＝其他頁（目錄是會換行的長條按鈕）
   function layout(page, sub, nav, body, style = 'tiles') {
+    if (!alive()) return;
     const [name, icon, color] = PAGE[page];
     document.documentElement.style.setProperty('--fc', color);
     document.title = name;
@@ -82,11 +92,12 @@
     // 每頁最下面固定「回到主選單」：關掉頁面，回到聊天室和主選單。
     const foot = '<div class="lf"><button class="home" id="home"><i class="ti ti-layout-grid" aria-hidden="true"></i> 回到主選單</button></div>';
     app.innerHTML = `${head}${navHtml}${body}${foot}`;
-    const home = $('#home'); if (home) home.onclick = () => liff.closeWindow();
+    const home = $('#home'); if (home) home.onclick = () => { busy(home, true); closePage(); };
     $$('.nav [data-j]').forEach(b => b.onclick = () => document.getElementById('sx' + b.dataset.j).scrollIntoView({behavior: 'smooth', block: 'start'}));
     if (spyOff) spyOff();
     if (nav.length) {
       const spy = () => {
+        if (!alive()) { window.removeEventListener('scroll', spy); return; }
         let active = 0;
         nav.forEach((_, i) => { const x = document.getElementById('sx' + i); if (x && x.getBoundingClientRect().top < 140) active = i; });
         $$('.nav [data-j]').forEach((b, i) => b.classList.toggle('on', i === active));
@@ -148,27 +159,27 @@
         data = r.today; openSlot = null;
         const mine = {slot, ids: r.undo.schedule_ids, at: r.undo.taken_at, receipt: r.receipt};
         mine.timer = setTimeout(() => { if (undo === mine) flush(); }, UNDO_MS);
-        undo = mine;
+        undo = mine; beforeClose = flush;
         window.scrollTo(0, 0); draw();
       } catch (e) { toast(e.message); busy(button, false); }
     };
     const flush = async () => {
-      const done = undo; undo = null;
+      const done = undo; undo = null; beforeClose = null;
       if (!done) return;
       clearTimeout(done.timer);
-      if (data) keepScroll(draw);
+      if (data && alive()) keepScroll(draw);
       await sendReceipt(done.receipt);
     };
     const revert = async button => {
       const mine = undo; if (!mine) return;
-      clearTimeout(mine.timer); undo = null; busy(button, true);
+      clearTimeout(mine.timer); undo = null; beforeClose = null; busy(button, true);
       try {
         const r = await api('POST', `today/${mine.slot}/undo`, {schedule_ids: mine.ids, taken_at: mine.at, receipt_id: mine.receipt && mine.receipt.id});
         data = r.today; toast('已改回還沒吃');
       } catch (e) { toast(e.message); }
       keepScroll(draw);
     };
-    document.addEventListener('visibilitychange', () => { if (document.hidden && undo) flush(); });
+    document.addEventListener('visibilitychange', () => { if (alive() && document.hidden && undo) flush(); });
     api('GET', 'today').then(r => { data = r; draw(); }).catch(e => fail(e.message));
   }
 
@@ -283,7 +294,7 @@
         busy(e.currentTarget, true);
         try {
           const r = await api('POST', 'discomfort', {symptoms: [...chosen], other: text});
-          if (await sendReceipt(r.receipt)) { liff.closeWindow(); return; }
+          if (await sendReceipt(r.receipt)) { closePage(); return; }
           $('.tiles').remove(); $('.ask').remove();
           $('.pad').innerHTML = `<div class="done-screen">${img('main_3')}<h2>已記錄</h2><p class="hint">家屬端可在「不舒服紀錄」中查看。</p></div>`;
         } catch (err) { toast(err.message); busy(e.currentTarget, false); }
