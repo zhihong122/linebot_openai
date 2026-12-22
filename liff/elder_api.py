@@ -19,12 +19,13 @@ from . import receipts
 from .auth import LiffAuthError, verify_id_token
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-PAGES = {"today", "mine", "sick", "calendar"}
+PAGES = {"today", "ask", "capture", "mine", "sick", "calendar"}
 SLOTS = ["breakfast", "lunch", "dinner", "bedtime"]
 SLOT_NAMES = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐", "bedtime": "睡前", "other": "其他時段"}
 SYMPTOMS = ["頭暈", "頭痛", "想吐", "睡不好"]
 STOP_REASONS = ["服用後不舒服", "醫師指示停用", "暫時沒有服用"]
 MAX_BODY = 8192
+MAX_PHOTO = 10 * 1024 * 1024
 
 
 class ApiError(Exception):
@@ -172,6 +173,7 @@ def medications_payload(svc, patient):
                 if remaining is not None and total else None
             ),
             "expected_end": str(inventory["expected_end_date"]) if inventory.get("expected_end_date") else None,
+            "days_left": (inventory["expected_end_date"] - today).days if inventory.get("expected_end_date") else None,
             "basis": inventory.get("basis") or "",
         }
         if svc.is_current(medication, today):
@@ -226,11 +228,11 @@ def register_liff(app, svc):
         finally:
             connection.close()
 
-    def api(view):
+    def api(view, limit=MAX_BODY):
         @functools.wraps(view)
         def wrapper(*args, **kwargs):
             try:
-                if request.content_length and request.content_length > MAX_BODY:
+                if request.content_length and request.content_length > limit:
                     raise ApiError("資料太大", 413)
                 header = request.headers.get("Authorization", "")
                 token = header[7:].strip() if header.startswith("Bearer ") else ""
@@ -276,7 +278,11 @@ def register_liff(app, svc):
 
     @app.route("/liff/static/<path:name>", methods=["GET"])
     def liff_static(name):
-        if name not in {"app.js", "app.css", "icon.png"}:
+        allowed = name in {"app.js", "app.css"} or (
+            name.startswith("icons/") and name.count("/") == 1
+            and name.endswith(".jpg") and name[6:-4].replace("_", "").isalnum()
+        )
+        if not allowed:
             return "Not found", 404
         response = send_from_directory(WEB_DIR, name, max_age=300)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -368,25 +374,48 @@ def register_liff(app, svc):
         payload = {"patient_id": str(patient["patient_id"])}
         return {"receipt": receipt(line_user_id, "我要拍藥袋", "capture", "", payload)}
 
+    def photo_api(view):
+        return api(view, MAX_PHOTO)
+
+    @app.route("/liff/api/elder/capture/upload", methods=["POST"], endpoint="liff_elder_upload")
+    @photo_api
+    def elder_upload(line_user_id, patient, body):
+        """頁面上選的藥袋照片。存好後由聊天室回條觸發辨識，結果照原本流程送到聊天室。"""
+        if patient.get("simulated"):
+            raise ApiError("模擬長者不能上傳藥袋照片", 403)
+        photo = request.files.get("photo")
+        if not photo:
+            raise ApiError("請先拍照或選一張照片")
+        data = photo.read(MAX_PHOTO + 1)
+        if len(data) > MAX_PHOTO:
+            raise ApiError("照片太大，請重新拍攝", 413)
+        if data.startswith(b"\xff\xd8\xff"):
+            suffix = ".jpg"
+        elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+            suffix = ".png"
+        else:
+            raise ApiError("只能上傳 JPG 或 PNG 照片")
+        path = svc.save_upload(data, suffix)
+        payload = {"image_path": path, "patient_id": str(patient["patient_id"])}
+        return {"receipt": receipt(line_user_id, "我拍好藥袋了", "photo", "", payload)}
+
     @app.route("/liff/api/elder/reminders", methods=["GET", "POST"], endpoint="liff_elder_reminders")
     @api
     def elder_reminders(line_user_id, patient, body):
         change = None
         if request.method == "POST":
-            if isinstance(body.get("enabled"), bool):
-                change = {"enabled": body["enabled"]}
-            elif isinstance(body.get("contact"), str) and isinstance(body.get("allow"), bool):
-                change = {"contact": body["contact"][:64], "allow": body["allow"]}
-            else:
+            # 只能開關本人提醒；家屬和看護的未回報通知一律送出，長者端不能改。
+            if not isinstance(body.get("enabled"), bool):
                 raise ApiError("設定資料不正確")
+            change = {"enabled": body["enabled"]}
         state = svc.reminders(line_user_id, patient, change)
         result = {"reminders": state}
         if change and "enabled" in change and state.get("available"):
             if change["enabled"]:
-                text = "已開啟服藥提醒。排程運作時，滿 30 分鐘未回報會再提醒一次。"
+                text = "已開啟您本人的服藥提醒。滿 30 分鐘未回報會再提醒一次。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：開啟", "text", text)
             else:
-                text = "服藥提醒及未回報通知已關閉。原有排程與紀錄會保留。"
+                text = "已關閉您本人的服藥提醒。未回報滿 60 分鐘，家屬和看護仍會收到通知。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：關閉", "text", text)
         return result
 
@@ -450,9 +479,30 @@ def register_liff(app, svc):
             svc.delete_event(item["id"], patient["patient_id"])
             ticket = receipt(line_user_id, f"刪除行程：{title}", "text", f"已刪除行程：{title}")
         else:
-            starts_at = not_past(_parse_local(body.get("starts_at"), svc.tz))
-            svc.update_event(item["id"], patient["patient_id"], "starts_at", starts_at)
-            text = f"行程日期時間修改完成。\n{title}\n時間：{starts_at.strftime('%Y-%m-%d %H:%M')}"
+            changes = []
+            if "title" in body:
+                new_title = _text(body.get("title"), 40, "行程名稱")
+                if new_title != title:
+                    changes.append(("title", new_title))
+                    title = new_title
+            if "location" in body:
+                location = body.get("location")
+                location = " ".join(location.split())[:100] if isinstance(location, str) else ""
+                if location != (item.get("location") or ""):
+                    changes.append(("location", location or None))
+            starts_at = None
+            if "starts_at" in body:
+                starts_at = _parse_local(body.get("starts_at"), svc.tz)
+                old = item["starts_at"]
+                old = (old if old.tzinfo else old.replace(tzinfo=svc.tz)).astimezone(svc.tz)
+                if starts_at != old:
+                    changes.append(("starts_at", not_past(starts_at)))
+            if not changes:
+                raise ApiError("沒有要修改的內容")
+            for field, value in changes:
+                svc.update_event(item["id"], patient["patient_id"], field, value)
+            when = (starts_at or item["starts_at"]).astimezone(svc.tz) if (starts_at or item["starts_at"]).tzinfo else (starts_at or item["starts_at"])
+            text = f"行程修改完成。\n{title}\n時間：{when.strftime('%Y-%m-%d %H:%M')}"
             ticket = receipt(line_user_id, f"修改行程：{title}", "text", text)
         return {"receipt": ticket, "calendar": calendar_payload(svc, patient)}
 

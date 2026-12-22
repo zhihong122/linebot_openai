@@ -45,6 +45,17 @@ def main():
     if not os.getenv("LIFF_ID", "").strip():
         raise SystemExit("請先設定 LIFF_ID，否則主選單會維持原本的子選單。")
     definition = MENU_DEFINITIONS["main"]
+    image = os.path.join(find_patient_image_dir(), definition["image"])
+    if not os.path.isfile(image):
+        raise SystemExit(f"找不到新主選單圖：{image}（請放 2500x1686 的 elder_main_menu_b.jpg）")
+    try:
+        from PIL import Image
+    except ImportError:
+        print("沒有安裝 Pillow，略過圖片尺寸檢查；請自行確認圖是 2500x1686。")
+    else:
+        with Image.open(image) as picture:
+            if picture.size != (2500, 1686):
+                raise SystemExit(f"新主選單圖尺寸是 {picture.size}，需要 2500x1686，否則 LINE 會拒收。")
     uri_areas = [a["action"]["uri"] for a in definition["menu"]["areas"] if a["action"]["type"] == "uri"]
     old_id = alias_target("elder_main")
     print("目前 elder_main：", old_id)

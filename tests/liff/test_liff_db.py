@@ -136,17 +136,14 @@ class ReminderSettings(DbCase):
         with self.db:
             return reminders.liff_settings(self.cur, line, self.now, person=person or self.person, change=change)
 
-    def test_enable_toggle_contacts_and_disable(self):
-        self.assertEqual(self.settings(), {"available": True, "enabled": False, "contacts": []})
-        state = self.settings({"enabled": True})
-        self.assertTrue(state["enabled"])
-        self.assertEqual(sorted(c["name"] for c in state["contacts"]), ["Siti", "女兒"])
-        self.assertFalse(any(c["allowed"] for c in state["contacts"]))
-        daughter = next(c for c in state["contacts"] if c["name"] == "女兒")
-        state = self.settings({"contact": daughter["key"], "allow": True})
-        self.assertEqual({c["name"]: c["allowed"] for c in state["contacts"]}, {"女兒": True, "Siti": False})
-        self.assertEqual(self.settings({"contact": "forged", "allow": True})["contacts"], state["contacts"])
+    def test_toggle_only_mutes_elder_and_lists_contacts(self):
+        state = self.settings()
+        self.assertEqual((state["enabled"], state["notified"]), (True, ["Siti", "女兒"]))
         self.assertFalse(self.settings({"enabled": False})["enabled"])
+        self.cur.execute("SELECT muted FROM med_reminder_settings")
+        self.assertEqual(self.cur.fetchall(), [(True,)])
+        self.assertTrue(self.settings({"enabled": True})["enabled"])
+        self.assertEqual(self.settings({"contact": "x", "allow": False})["notified"], ["Siti", "女兒"])
 
     def test_refuses_simulated_or_mismatched_person(self):
         self.assertFalse(self.settings(person={"simulated": True})["available"])

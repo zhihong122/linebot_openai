@@ -59,6 +59,7 @@ class ElderApi(unittest.TestCase):
             create_event=Mock(), update_event=Mock(), delete_event=Mock(),
             timeline_url=Mock(return_value="https://example.test/health/timeline/abc"),
             timeline_hours=24,
+            save_upload=Mock(return_value="/tmp/liff_x.jpg"),
             reminders=Mock(return_value={"available": True, "enabled": True, "contacts": []}),
         )
         app = Flask(__name__)
@@ -159,6 +160,11 @@ class ElderApi(unittest.TestCase):
         self.assertEqual(self.call("DELETE", "calendar/other-family-event").status_code, 404)
         self.assertEqual(self.call("PATCH", "calendar/e1", {"starts_at": "2027-01-08T10:00"}).status_code, 200)
         self.svc.update_event.assert_called_once()
+        self.svc.update_event.reset_mock()
+        response = self.call("PATCH", "calendar/e1", {"title": "心臟科回診", "starts_at": "2026-12-24T09:30"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([c.args[2] for c in self.svc.update_event.call_args_list], ["title"])
+        self.assertEqual(self.call("PATCH", "calendar/e1", {"starts_at": "2026-12-24T09:30"}).status_code, 400)
         self.assertEqual(self.call("DELETE", "calendar/e1").status_code, 200)
 
     def test_reminder_toggle_validates_change(self):
@@ -166,8 +172,21 @@ class ElderApi(unittest.TestCase):
         data = self.call("POST", "reminders", {"enabled": False}).get_json()
         self.svc.reminders.assert_called_with("U-elder", ELDER, {"enabled": False})
         self.assertEqual(data["receipt"]["text"], "服藥提醒：關閉")
-        self.call("POST", "reminders", {"contact": "abc", "allow": True})
-        self.svc.reminders.assert_called_with("U-elder", ELDER, {"contact": "abc", "allow": True})
+        self.assertEqual(self.call("POST", "reminders", {"contact": "abc", "allow": False}).status_code, 400)
+
+    def test_photo_upload_checks_type_and_size(self):
+        import io
+        def up(data):
+            return self.client.post("/liff/api/elder/capture/upload", headers={"Authorization": "Bearer t"},
+                                    data={"photo": (io.BytesIO(data), "p.jpg")}, content_type="multipart/form-data")
+        self.assertEqual(up(b"GIF89a....").status_code, 400)
+        self.assertEqual(up(b"\xff\xd8\xff" + b"0" * (elder_api.MAX_PHOTO + 10)).status_code, 413)
+        response = up(b"\xff\xd8\xff\xe0rest")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["receipt"]["text"], "我拍好藥袋了")
+        args = self.receipts.create.call_args.args
+        self.assertEqual((args[3], args[5]), ("photo", {"image_path": "/tmp/liff_x.jpg", "patient_id": "p-1"}))
+        self.svc.save_upload.assert_called_once_with(b"\xff\xd8\xff\xe0rest", ".jpg")
 
     def test_pages_inject_escaped_liff_id(self):
         with patch.dict("os.environ", {"LIFF_ID": '123-abc"><script>'}):
@@ -175,6 +194,9 @@ class ElderApi(unittest.TestCase):
         self.assertIn('data-liff-id="123-abc&quot;&gt;&lt;script&gt;"', page)
         self.assertEqual(self.client.get("/liff/admin").status_code, 404)
         self.assertEqual(self.client.get("/liff/static/../elder_api.py").status_code, 404)
+        self.assertEqual(self.client.get("/liff/static/icons/main_ask.jpg").status_code, 200)
+        self.assertEqual(self.client.get("/liff/static/icons/../app.js").status_code, 404)
+        self.assertEqual(self.client.get("/liff/ask").status_code, 200)
 
     def test_liff_url(self):
         with patch.dict("os.environ", {"LIFF_ID": "123-abc"}):

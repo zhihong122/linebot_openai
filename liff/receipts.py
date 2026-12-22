@@ -25,7 +25,7 @@ CREATE INDEX IF NOT EXISTS idx_liff_chat_receipts_user
     ON liff_chat_receipts (line_user_id, created_at);
 """
 
-KINDS = {"text", "rag", "capture"}
+KINDS = {"text", "rag", "capture", "photo"}
 
 
 def migrate(cursor):
