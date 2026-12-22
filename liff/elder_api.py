@@ -19,7 +19,7 @@ from . import receipts
 from .auth import LiffAuthError, verify_id_token
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-PAGES = {"today", "mine", "sick", "calendar"}
+PAGES = {"today", "ask", "mine", "sick", "calendar"}
 SLOTS = ["breakfast", "lunch", "dinner", "bedtime"]
 SLOT_NAMES = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐", "bedtime": "睡前", "other": "其他時段"}
 SYMPTOMS = ["頭暈", "頭痛", "想吐", "睡不好"]
@@ -277,7 +277,11 @@ def register_liff(app, svc):
 
     @app.route("/liff/static/<path:name>", methods=["GET"])
     def liff_static(name):
-        if name not in {"app.js", "app.css", "icon.png"}:
+        allowed = name in {"app.js", "app.css"} or (
+            name.startswith("icons/") and name.count("/") == 1
+            and name.endswith(".jpg") and name[6:-4].replace("_", "").isalnum()
+        )
+        if not allowed:
             return "Not found", 404
         response = send_from_directory(WEB_DIR, name, max_age=300)
         response.headers["X-Content-Type-Options"] = "nosniff"

@@ -175,6 +175,9 @@ class ElderApi(unittest.TestCase):
         self.assertIn('data-liff-id="123-abc&quot;&gt;&lt;script&gt;"', page)
         self.assertEqual(self.client.get("/liff/admin").status_code, 404)
         self.assertEqual(self.client.get("/liff/static/../elder_api.py").status_code, 404)
+        self.assertEqual(self.client.get("/liff/static/icons/main_ask.jpg").status_code, 200)
+        self.assertEqual(self.client.get("/liff/static/icons/../app.js").status_code, 404)
+        self.assertEqual(self.client.get("/liff/ask").status_code, 200)
 
     def test_liff_url(self):
         with patch.dict("os.environ", {"LIFF_ID": "123-abc"}):

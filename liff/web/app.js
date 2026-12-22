@@ -1,36 +1,39 @@
 /* 安心藥管家：長者端 LIFF 頁面
- * 頁面：/liff/today（今日用藥＋我已服藥）、/liff/mine（我的藥物＋服藥提醒）、
- *       /liff/sick（不舒服回報）、/liff/calendar（行事曆＋看診資料）
+ * 頁面：/liff/today（今日用藥：看藥＋按吃了）、/liff/ask（問藥・拍藥袋）、/liff/mine（我的藥物）、
+ *       /liff/sick（不舒服回報）、/liff/calendar（行事曆）
+ * 每頁用主選單同一張圖示；有多個部分時，頂端是編號目錄，每個部分有色帶標題列。
  * 所有 API 都帶 ID token，後端驗證後才知道是誰；前端不傳 userId 或 patient_id。
  */
 (() => {
   'use strict';
   const app = document.getElementById('app');
   const LIFF_ID = app.dataset.liffId;
-  const SLOT_ICON = {breakfast: ['sun', '#e09a1a'], lunch: ['sun-high', '#e0512f'], dinner: ['moon', '#2f6fd0'], bedtime: ['bed', '#6b55c9'], other: ['clock', '#666']};
-  // 依劑型顯示圖示；判斷不出劑型時用灰色藥丸，不猜。
-  const KIND = {
-    tablet: ['pill', '#fdece6', '#c4522a', '錠劑'],
-    capsule: ['capsule-horizontal', '#e6effb', '#3d7fc4', '膠囊'],
-    liquid: ['medicine-syrup', '#e8f5ec', '#2f8a4f', '口服液'],
-    topical: ['droplet', '#f0ebfb', '#7a62c9', '外用'],
-    injection: ['vaccine', '#fff3df', '#b06d00', '注射'],
-    unknown: ['pill', '#f1f3f5', '#777', '劑型未標示'],
-  };
-    const SYMPTOMS = [['頭暈', 'spiral', '#7a62c9'], ['頭痛', 'brain', '#c4522a'], ['想吐', 'mood-sick', '#2f8a4f'], ['睡不好', 'zzz', '#3d7fc4']];
-  const REASONS = ['服用後不舒服', '醫師指示停用', '暫時沒有服用'];
+  const UNDO_MS = 6000;
   const WD = '日一二三四五六';
-  const UNDO_MS = 5000;
+  const REASONS = ['服用後不舒服', '醫師指示停用', '暫時沒有服用'];
+  const SYMPTOMS = [['頭暈', 'ds_0'], ['頭痛', 'ds_1'], ['想吐', 'ds_2'], ['睡不好', 'ds_3']];
+  const SLOT_ICON = {breakfast: 'rp_0', lunch: 'td_1', dinner: 'td_2', bedtime: 'td_3', other: 'td_4'};
+  const PAGE = {
+    today: ['今日用藥', 'main_0', '#1f6f8b'],
+    ask: ['問藥・拍藥袋', 'main_ask', '#384eb4'],
+    mine: ['我的藥物', 'main_1', '#2a63c4'],
+    sick: ['不舒服回報', 'main_3', '#0f7f6e'],
+    calendar: ['行事曆', 'main_4', '#1f5fa8'],
+  };
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const ICON = n => (window.LIFF_ICONS && window.LIFF_ICONS[n]) || `/liff/static/icons/${n}.jpg`;
+  const img = (n, cls = '') => `<img src="${ICON(n)}" alt="" class="${cls}">`;
   const $ = s => app.querySelector(s);
   const $$ = s => app.querySelectorAll(s);
+  const pad = n => String(n).padStart(2, '0');
   const toast = text => {
     const t = document.getElementById('toast');
     t.textContent = text; t.classList.add('on');
     clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('on'), 2200);
   };
-  const fail = message => { app.innerHTML = `<div class="cd"><p class="err">${esc(message)}</p><button class="go ghost" id="retry">重新載入</button></div>`; $('#retry').onclick = () => location.reload(); };
+  const busy = (button, on) => { if (button) button.disabled = on; };
+  const fail = message => { app.innerHTML = `<div class="pad"><p class="err">${esc(message)}</p><button class="sec" id="retry">重新載入</button></div>`; $('#retry').onclick = () => location.reload(); };
 
   async function api(method, path, body) {
     const token = liff.getIDToken();
@@ -59,34 +62,60 @@
     if (await sendReceipt(receipt)) { liff.closeWindow(); return; }
     toast(fallback || '請回到聊天室繼續');
   }
-  const busy = (button, on) => { if (button) { button.disabled = on; } };
 
-  const fmtDate = s => { const [d, t] = s.split('T'); const x = new Date(d + 'T00:00'); return {m: x.getMonth() + 1, d: x.getDate(), w: '週' + WD[x.getDay()], t}; };
+  /* ---------- 共用版面：頁首、目錄、區塊 ---------- */
+  let spyOff = null;
+  function layout(page, sub, nav, body) {
+    const [name, icon, color] = PAGE[page];
+    document.documentElement.style.setProperty('--fc', color);
+    document.title = name;
+    const cols = nav.length <= 3 ? nav.length : nav.length;
+    const navHtml = nav.length ? `<nav class="nav" style="grid-template-columns:repeat(${cols},1fr)" aria-label="這一頁的部分">${nav.map((n, i) =>
+      `<button data-j="${i}" class="${n.st || ''} ${nav.length <= 2 ? 'wide' : ''}">${img(n.ic)}<span class="no">${i + 1}</span>${esc(n.t)}${n.st === 'now' ? '<span class="badge">現在</span>' : n.st === 'done' ? '<span class="badge ok">✓</span>' : ''}</button>`).join('')}</nav>` : '';
+    app.innerHTML = `<header class="top">${img(icon)}<div><b>${esc(name)}</b><small>${esc(sub)}</small></div></header>${navHtml}${body}`;
+    $$('.nav [data-j]').forEach(b => b.onclick = () => document.getElementById('sx' + b.dataset.j).scrollIntoView({behavior: 'smooth', block: 'start'}));
+    if (spyOff) spyOff();
+    if (nav.length) {
+      const spy = () => {
+        let active = 0;
+        nav.forEach((_, i) => { const x = document.getElementById('sx' + i); if (x && x.getBoundingClientRect().top < 140) active = i; });
+        $$('.nav [data-j]').forEach((b, i) => b.classList.toggle('on', i === active));
+      };
+      window.addEventListener('scroll', spy, {passive: true});
+      spyOff = () => window.removeEventListener('scroll', spy);
+      spy();
+    } else spyOff = null;
+  }
+  const section = (i, s, body, note) => `<section class="sx${body ? '' : ' emp'}" id="sx${i}">
+    <div class="sxh"><span class="num">${i + 1}</span>${img(s.ic)}<div><b>${esc(s.t)}</b>${note ? `<small>${note}</small>` : ''}</div></div>
+    ${body ? `<div class="sxb">${body}</div>` : ''}</section>`;
+  const keepScroll = draw => { const y = window.scrollY; draw(); window.scrollTo(0, y); };
 
-  /* ---------------- 今日用藥 ---------------- */
+  /* ---------- 1 今日用藥：看藥＋按吃了 ---------- */
   function pageToday() {
-    let data = null;
-    let undo = null;
+    let data = null, undo = null, first = true;
     const draw = () => {
-      const current = data.slots.find(s => s.items.length && !s.taken);
-      const cards = data.slots.map(s => {
-        const [icon, color] = SLOT_ICON[s.slot];
-        const state = !s.items.length ? '' : s.taken ? 'done' : 'todo';
-        const takenAt = s.items.map(i => i.taken_at).filter(Boolean).sort().pop();
-        let foot;
-        if (!s.items.length) foot = `<div class="wait">今天沒有${esc(s.name)}藥</div>`;
-        else if (s.taken) foot = `<div class="ok"><i class="ti ti-check" aria-hidden="true"></i>已吃 ${esc(takenAt || '')}${undo && undo.slot === s.slot ? '<button class="undo" id="undo">復原</button>' : ''}</div>`;
-        else foot = `<button class="go" data-take="${esc(s.slot)}">我吃了</button>`;
-        return `<section class="cd slotcard ${state} ${s === current ? 'now' : ''}">
-          <div class="slot"><i class="ti ti-${icon}" style="color:${color}" aria-hidden="true"></i>${esc(s.name)}<small>${esc(s.time || '')}</small></div>
-          ${s.items.length ? `<div class="tagline">${s.taken ? '已服藥' : '尚未回報'}</div><div class="li">${s.items.map(i => `<div>${esc(i.name)}　${esc(i.dose)}${i.relation ? '　' + esc(i.relation) : ''}${i.instructions ? `<br><small>${esc(i.instructions)}</small>` : ''}</div>`).join('')}</div>` : ''}
-          ${foot}</section>`;
+      const slots = data.slots;
+      const cur = slots.find(s => s.items.length && !s.taken);
+      const nav = slots.map(s => ({t: s.name, ic: SLOT_ICON[s.slot], st: !s.items.length ? 'none' : s.taken ? 'done' : s === cur ? 'now' : ''}));
+      nav.push({t: '今日紀錄', ic: 'td_4'});
+      const body = slots.map((s, i) => {
+        if (!s.items.length) return section(i, nav[i], '', '今天沒有');
+        const at = s.items.map(x => x.taken_at).filter(Boolean).sort().pop();
+        const rows = s.items.map(x => `<div class="mrow ${x.status === 'taken' ? 'done' : 'todo'}"><div class="mi"><b>${esc(x.name)}</b>
+            <span>${esc(x.dose)}${x.relation ? '・' + esc(x.relation) : ''}</span>${x.instructions ? `<small>${esc(x.instructions)}</small>` : ''}</div>
+            <span class="tag">${x.status === 'taken' ? '✓ 已吃 ' + esc(x.taken_at || '') : '還沒吃'}</span></div>`).join('');
+        const foot = s.taken
+          ? `<div class="ok">✓ ${esc(s.name)}的藥已吃 ${esc(at || '')}${undo && undo.slot === s.slot ? '<button class="undo" id="undo">按錯了，復原</button>' : ''}</div>`
+          : `<button class="go" data-take="${esc(s.slot)}">${esc(s.name)}的藥都吃了</button>`;
+        const note = s.taken ? `已吃 ${esc(at || '')}` : `${s === cur ? '<span class="nowtag">現在</span>' : ''}${esc(s.time || '')}・${s.items.length} 種・還沒吃`;
+        return section(i, nav[i], rows + foot, note);
       }).join('');
-      const taken = data.slots.flatMap(s => s.items.filter(i => i.taken_at).map(i => [i.name, s.name, i.taken_at]));
-      app.innerHTML = `<h1>今日用藥</h1><p class="sub">${esc(data.patient_name)}　${esc(data.date)}</p>${cards}
-        <section class="cd"><h2>今日紀錄</h2>${taken.map(([n, s, t]) => `<div class="row"><span>${esc(n)}</span><span>${esc(s)} ${esc(t)}</span></div>`).join('') || '<div class="wait">今天尚未登記</div>'}</section>`;
+      const taken = slots.flatMap(s => s.items.filter(x => x.taken_at).map(x => `<div class="sr"><b>${esc(s.name)}</b><span>${esc(x.name)}</span><em class="y">${esc(x.taken_at)}</em></div>`)).join('');
+      layout('today', `${data.patient_name}・${data.date}`, nav, body + section(slots.length, nav[slots.length], taken || '<div class="empty">今天還沒有登記吃藥</div>', '今天已經吃了的藥'));
       $$('[data-take]').forEach(b => b.onclick = () => take(b, b.dataset.take));
       const u = $('#undo'); if (u) u.onclick = () => revert(u);
+      if (first) { first = false; const i = slots.indexOf(cur); if (i > 0) document.getElementById('sx' + i).scrollIntoView({block: 'start'}); }
     };
     const take = async (button, slot) => {
       if (undo) await flush();
@@ -97,204 +126,263 @@
         const mine = {slot, ids: r.undo.schedule_ids, at: r.undo.taken_at, receipt: r.receipt};
         mine.timer = setTimeout(() => { if (undo === mine) flush(); }, UNDO_MS);
         undo = mine;
-        draw();
+        keepScroll(draw);
+        toast('已記錄，按錯可以復原');
       } catch (e) { toast(e.message); busy(button, false); }
     };
     const flush = async () => {
       const done = undo; undo = null;
       if (!done) return;
       clearTimeout(done.timer);
-      if (data) draw();
-      if (!await sendReceipt(done.receipt) && !canChat()) toast('已記錄服藥');
+      if (data) keepScroll(draw);
+      await sendReceipt(done.receipt);
     };
     const revert = async button => {
       const mine = undo; if (!mine) return;
       clearTimeout(mine.timer); undo = null; busy(button, true);
       try {
         const r = await api('POST', `today/${mine.slot}/undo`, {schedule_ids: mine.ids, taken_at: mine.at, receipt_id: mine.receipt && mine.receipt.id});
-        data = r.today; toast('已復原');
+        data = r.today; toast('已復原，這一餐還沒吃');
       } catch (e) { toast(e.message); }
-      draw();
+      keepScroll(draw);
     };
     document.addEventListener('visibilitychange', () => { if (document.hidden && undo) flush(); });
     api('GET', 'today').then(r => { data = r; draw(); }).catch(e => fail(e.message));
   }
 
-  /* ---------------- 我的藥物 ---------------- */
+  /* ---------- 2 問藥・拍藥袋 ---------- */
+  function pageAsk() {
+    const nav = [{t: '拍新的藥袋', ic: 'mymed_3'}, {t: '問現在吃的藥', ic: 'mymed_1'}];
+    const draw = meds => {
+      const on = meds.current.filter(d => !d.upcoming);
+      layout('ask', meds.patient_name, nav,
+        section(0, nav[0], `<div class="hint">拍藥袋或處方箋，系統會讀出藥名、比對政府的藥品仿單，再回答問題。按下去會回到聊天室，用 LINE 的相機拍。</div>
+          <div class="two"><button class="go" data-cap="1"><i class="ti ti-camera" aria-hidden="true"></i>打開相機</button><button class="sec" data-cap="2">從相簿選</button></div>`, '拍照 → 認出是哪顆藥 → 直接問') +
+        section(1, nav[1], `<div class="hint">選一顆藥，會回到聊天室，直接打字問，可以一直追問。</div>` +
+          (on.map(d => `<button class="pick" data-ask="${esc(d.id)}"><span class="pi"><b>${esc(d.name)}</b><small>${esc(d.generic)}${d.generic && d.dosage ? '・' : ''}${esc(d.dosage)}</small></span><span class="go-txt">問這顆 ›</span></button>`).join('') || '<div class="empty">目前沒有使用中的藥物</div>'), `使用中 ${on.length} 種`));
+      $$('[data-cap]').forEach(b => b.onclick = async () => {
+        busy(b, true);
+        try { const r = await api('POST', 'capture'); await backToChat(r.receipt, '請回到聊天室，直接傳送藥袋照片'); }
+        catch (e) { toast(e.message); } busy(b, false);
+      });
+      $$('[data-ask]').forEach(b => b.onclick = async () => {
+        busy(b, true);
+        try { const r = await api('POST', `medications/${encodeURIComponent(b.dataset.ask)}/ask`); await backToChat(r.receipt, '請回到聊天室，直接打字問'); }
+        catch (e) { toast(e.message); } busy(b, false);
+      });
+    };
+    api('GET', 'medications').then(draw).catch(e => fail(e.message));
+  }
+
+  /* ---------- 3 我的藥物：我的藥・還剩多少／用藥管理 ---------- */
   function pageMine() {
-    let meds = null, rem = null, today = null;
-    let stopId = null, reason = null, offConfirm = false;
-    let tab = 'meds', showStopped = false;
+    const nav = [{t: '我的藥・還剩多少', ic: 'mymed_0'}, {t: '用藥管理', ic: 'mymed_4'}];
+    let meds = null, rem = null, today = null, stopId = null, reason = null, offConfirm = false;
     const md = s => { const [, m, d] = s.split('-'); return `${+m}/${+d}`; };
-    let openId = null;
-    const drugRow = d => {
-      const [icon, bg, fg, label] = KIND[d.kind] || KIND.unknown;
+    const card = d => {
       const low = d.days_left != null && d.days_left <= 7;
-      const open = openId === d.id;
-      const left = d.remaining != null ? `${esc(d.remaining)}<small>${esc(d.unit)}</small>` : '<small>未知</small>';
-      const stopBox = stopId === d.id ? `<div class="warnbox"><b>為什麼要停用？</b><div class="chips">${REASONS.map(r => `<button data-reason="${esc(r)}" aria-pressed="${reason === r}">${esc(r)}</button>`).join('')}</div>
-          <div class="note">停藥前仍建議先詢問醫師或藥師。原始藥單與服藥紀錄會保留。</div><div class="note err" id="stopErr"></div>
-          <div class="two"><button class="sec" data-cancel="1">取消</button><button class="go red" data-confirm="${esc(d.id)}" style="padding:10px;font-size:16px">確認停用</button></div></div>`
-        : `<div class="acts"><button class="go soft" data-ask="${esc(d.id)}"><i class="ti ti-message-question" aria-hidden="true"></i>問這顆藥</button><button class="link" data-stop="${esc(d.id)}">停用</button></div>`;
-      const detail = open ? `<div class="detail">
-          ${d.generic || d.dosage ? `<div class="kv"><span>成分</span><span>${esc(d.generic)}${d.generic && d.dosage ? '　' : ''}${esc(d.dosage)}</span></div>` : ''}
-          ${d.expected_end ? `<div class="kv"><span>大約吃到</span><span class="${low ? 'lowtxt' : ''}">${esc(d.expected_end)}</span></div>` : ''}
-          ${d.total != null && d.remaining != null ? `<div class="kv"><span>這次領藥</span><span>${esc(d.total)} ${esc(d.unit)}</span></div>` : ''}
-          ${d.dispense_date ? `<div class="kv"><span>開藥日期</span><span>${esc(d.dispense_date)}</span></div>` : ''}
-          ${d.upcoming ? '' : stopBox}</div>` : '';
-      return `<li class="drow ${open ? 'open' : ''}">
-        <button class="dhead" data-open="${esc(d.id)}" aria-expanded="${open}">
-          <span class="pl" style="background:${bg};color:${fg}" title="${label}"><i class="ti ti-${icon}" aria-label="${label}"></i></span>
-          <span class="dmain"><b>${esc(d.name)}</b><span>${esc(d.instructions || '用法請看藥袋')}</span>
-            ${low ? `<em class="lowtag">快吃完了</em>` : ''}${d.upcoming ? '<em class="bd">尚未開始</em>' : ''}</span>
-          <span class="dleft ${low ? 'lowtxt' : ''}"><small>剩</small>${left}</span>
-          <i class="ti ti-chevron-${open ? 'up' : 'down'} chev" aria-hidden="true"></i>
-        </button>${detail}</li>`;
+      const until = d.expected_end ? (d.days_left < 0 ? '應該已經吃完了' : `大約 ${md(d.expected_end)} 吃完${low ? '，記得回診拿藥' : ''}`) : '還不知道什麼時候吃完';
+      return `<div class="drugc"><div class="dtop"><b>${esc(d.name)}</b>${low ? '<span class="lowt">快吃完了</span>' : ''}${d.upcoming ? '<span class="lowt">尚未開始</span>' : ''}</div>
+        ${d.generic || d.dosage ? `<small class="en">${esc(d.generic)}${d.generic && d.dosage ? '・' : ''}${esc(d.dosage)}</small>` : ''}
+        <div class="kv">${d.indication ? `<span>治什麼</span><b>${esc(d.indication)} <small>（仿單）</small></b>` : ''}<span>怎麼吃</span><b>${esc(d.instructions || '請看藥袋')}</b></div>
+        <div class="left ${low ? 'low' : ''}"><div class="lt2"><span>還剩</span><b class="${low ? 'low' : ''}">${d.remaining != null ? `${esc(d.remaining)} ${esc(d.unit)}` : '不知道'}</b>${d.total != null ? `<small>／共 ${esc(d.total)} ${esc(d.unit)}</small>` : ''}</div>
+          ${d.percent != null ? `<div class="meter"><div style="width:${d.percent}%"></div></div>` : ''}<small>${until}</small></div>
+        ${d.dispense_date ? `<small class="meta">開藥日期 ${esc(d.dispense_date)}</small>` : ''}</div>`;
     };
-    const remindCard = () => {
-      if (!rem) return '';
-      if (!rem.available) return `<section class="cd"><h2>服藥提醒</h2><div class="note">${esc(rem.message)}</div></section>`;
-      return `<section class="cd"><div class="tg">服藥提醒<button class="sw" id="remSw" aria-label="服藥提醒" aria-pressed="${rem.enabled}"></button></div>
-        ${offConfirm ? `<div class="warnbox">關閉後，本人及照護人員都不再收到服藥通知。原有排程與紀錄會保留。<div class="two"><button class="sec" id="offNo">取消</button><button class="go red" id="offYes" style="padding:10px;font-size:16px">確認關閉</button></div></div>` : ''}
-        <div class="note" style="margin-top:6px">${rem.enabled ? '滿 30 分鐘未回報會再提醒一次。' : '目前不會收到服藥提醒。'}${rem.worker ? '<br>' + esc(rem.worker) : ''}</div></section>
-        <section class="cd"><h2>未回報通知對象</h2><div class="note" style="margin-bottom:6px">未回報滿 60 分鐘後，打開的人會收到您的姓名和服藥時段。</div>
-        ${rem.enabled ? (rem.contacts.map(c => `<div class="tg" style="padding:7px 0">${esc(c.name)}<button class="sw" data-contact="${esc(c.key)}" aria-label="通知 ${esc(c.name)}" aria-pressed="${c.allowed}"></button></div>`).join('') || '<div class="wait">目前沒有可通知的家屬或看護</div>') : '<div class="wait">開啟服藥提醒後才能選擇</div>'}</section>`;
-    };
-    const timesCard = () => {
-      if (!today) return '';
-      const rows = today.slots.filter(s => s.items.length).map(s => `<div class="row"><span>${esc(s.name)}　${esc(s.time || '')}</span><span>${s.taken ? '已服' : '尚未回報'}</span></div>`).join('');
-      return `<section class="cd"><h2>服藥時間</h2>${rows || '<div class="wait">今天沒有服藥排程</div>'}<div class="note">未回報不代表漏服。</div></section>`;
+    const manage = () => {
+      const h = (ic, t) => `<div class="h2">${img(ic)}<b>${t}</b></div>`;
+      const times = today ? today.slots.filter(s => s.items.length).map(s => `<div class="sr"><b>${esc(s.name)}</b><span>${esc(s.time || '')}</span>${s.taken ? '<em class="y">已服</em>' : '<em class="n">尚未回報</em>'}</div>`).join('') : '';
+      let remind;
+      if (!rem || !rem.available) remind = `<div class="hint">${esc(rem ? rem.message : '暫時無法讀取提醒設定')}</div>`;
+      else if (!rem.enabled) remind = '<div class="hint">目前不會收到服藥提醒。</div><button class="go sm" id="remOn">開啟提醒</button>';
+      else if (offConfirm) remind = `<div class="warn">關閉後，本人及照護人員都不再收到服藥通知。原有排程與紀錄會保留。<div class="two"><button class="sec" id="offNo">取消</button><button class="go red sm" id="offYes">確認關閉</button></div></div>`;
+      else remind = `<div class="hint">滿 30 分鐘未回報會再提醒一次。${rem.worker ? '<br>' + esc(rem.worker) : ''}</div><button class="sec" id="remOff">關閉提醒</button>`;
+      const current = meds.current.filter(d => !d.upcoming);
+      const stop = current.map(d => stopId === d.id
+        ? `<div class="warn"><b>${esc(d.name)}：為什麼要停用？</b><div class="chips">${REASONS.map(r => `<button data-reason="${esc(r)}" aria-pressed="${reason === r}">${esc(r)}</button>`).join('')}</div>
+            <div class="note">停藥前仍建議先詢問醫師或藥師。原始藥單與服藥紀錄會保留。</div><div class="note err" id="stopErr"></div>
+            <div class="two"><button class="sec" data-cancel="1">取消</button><button class="go red sm" data-confirm="${esc(d.id)}">確認停用</button></div></div>`
+        : `<div class="tg">${esc(d.name)}<button class="sec auto" data-stop="${esc(d.id)}">停用</button></div>`).join('') || '<div class="hint">目前沒有可停用的藥物。</div>';
+      const contacts = rem && rem.available && rem.enabled
+        ? '<div class="hint">未回報滿 60 分鐘，打開的人會收到您的姓名和服藥時段。</div>' + (rem.contacts.map(c => `<div class="tg">${esc(c.name)}<button class="sw" data-contact="${esc(c.key)}" aria-label="通知 ${esc(c.name)}" aria-pressed="${c.allowed}"></button></div>`).join('') || '<div class="hint">目前沒有可通知的家屬或看護。</div>')
+        : '<div class="hint">要先開啟服藥提醒，才能選通知對象。</div>';
+      return h('mm_0', '服藥時間') + (times || '<div class="hint">今天沒有服藥排程。</div>') + '<div class="note">未回報不代表漏服。</div>' +
+        '<hr>' + h(rem && rem.enabled ? 'mm_1' : 'mm_2', rem && rem.enabled ? '服藥提醒：開啟中' : '服藥提醒：已關閉') + remind +
+        '<hr>' + h('mm_3', '停用藥物') + stop + '<hr>' + h('mm_4', '通知對象') + contacts;
     };
     const draw = () => {
-      const tabs = `<div class="tabs" role="tablist">
-          <button role="tab" data-tab="meds" aria-selected="${tab === 'meds'}"><i class="ti ti-pill" aria-hidden="true"></i>我的藥</button>
-          <button role="tab" data-tab="remind" aria-selected="${tab === 'remind'}"><i class="ti ti-bell" aria-hidden="true"></i>提醒設定</button></div>`;
-      const lowCount = meds.current.filter(d => d.days_left != null && d.days_left <= 7).length;
-      const meds_html = `<h3 class="sh">正在吃 ${meds.current.length} 種藥${lowCount ? `<span class="lowtxt">・${lowCount} 種快吃完了</span>` : ''}</h3>
-        ${meds.current.length ? `<ul class="dlist">${meds.current.map(drugRow).join('')}</ul><p class="note" style="margin:-4px 4px 0">點藥名可以看詳細、問藥或停用</p>` : '<section class="cd"><div class="wait">目前沒有使用中的藥物</div></section>'}
-        <h3 class="sh">新的藥</h3>
-        <button class="go" id="capture"><i class="ti ti-camera" aria-hidden="true"></i>拍攝藥袋</button>
-        ${meds.stopped.length ? `<button class="fold" id="fold" aria-expanded="${showStopped}">已停用的藥（${meds.stopped.length}）<i class="ti ti-chevron-${showStopped ? 'up' : 'down'}" aria-hidden="true"></i></button>
-          ${showStopped ? `<section class="cd muted">${meds.stopped.map(d => `<div class="row"><span>${esc(d.name)}</span><span class="note">${d.dispense_date ? esc(d.dispense_date) + ' 開藥' : ''}</span></div>`).join('')}</section>` : ''}` : ''}`;
-      app.innerHTML = `<h1>我的藥物</h1><p class="sub">${esc(meds.patient_name)}</p>${tabs}
-        ${tab === 'meds' ? meds_html : remindCard() + timesCard()}`;
-      $$('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; stopId = null; offConfirm = false; draw(); });
-      const f = $('#fold'); if (f) f.onclick = () => { showStopped = !showStopped; draw(); };
-      $$('[data-open]').forEach(b => b.onclick = () => { openId = openId === b.dataset.open ? null : b.dataset.open; stopId = null; draw(); });
+      const on = meds.current;
+      const list = on.map(card).join('') || '<div class="empty">目前沒有使用中的藥物</div>';
+      const off = meds.stopped.length ? '<div class="h2" style="margin-top:4px"><b style="color:#777">已經不吃的藥</b></div>' +
+        meds.stopped.map(d => `<div class="offrow"><b>${esc(d.name)}</b>${d.dispense_date ? `・${esc(d.dispense_date)} 開藥` : ''}</div>`).join('') : '';
+      const lowN = on.filter(d => d.days_left != null && d.days_left <= 7).length;
+      layout('mine', meds.patient_name, nav,
+        section(0, nav[0], list + off, `使用中 ${on.length} 種${lowN ? `・${lowN} 種快吃完了` : ''}`) +
+        section(1, nav[1], manage(), '服藥時間、提醒、停用藥物、通知對象'));
       bind();
     };
     const bind = () => {
-      $$('[data-ask]').forEach(b => b.onclick = async () => {
-        busy(b, true);
-        try { const r = await api('POST', `medications/${encodeURIComponent(b.dataset.ask)}/ask`); await backToChat(r.receipt, '請回到聊天室，從「我的藥物」選擇要問的藥'); }
-        catch (e) { toast(e.message); } busy(b, false);
-      });
-      $$('[data-stop]').forEach(b => b.onclick = () => { stopId = b.dataset.stop; reason = null; draw(); });
-      $$('[data-reason]').forEach(b => b.onclick = () => { reason = b.dataset.reason; draw(); });
-      $$('[data-cancel]').forEach(b => b.onclick = () => { stopId = null; draw(); });
+      $$('[data-stop]').forEach(b => b.onclick = () => { stopId = b.dataset.stop; reason = null; keepScroll(draw); });
+      $$('[data-reason]').forEach(b => b.onclick = () => { reason = b.dataset.reason; keepScroll(draw); });
+      $$('[data-cancel]').forEach(b => b.onclick = () => { stopId = null; keepScroll(draw); });
       $$('[data-confirm]').forEach(b => b.onclick = async () => {
         if (!reason) { $('#stopErr').textContent = '請先選停用原因'; return; }
         busy(b, true);
-        try { const r = await api('POST', `medications/${encodeURIComponent(b.dataset.confirm)}/stop`, {reason}); meds = r.medications; stopId = null; await sendReceipt(r.receipt); toast('已停用，並通知家屬'); }
+        try { const r = await api('POST', `medications/${encodeURIComponent(b.dataset.confirm)}/stop`, {reason}); meds = r.medications; stopId = null; sendReceipt(r.receipt); toast('已停用，並通知家屬'); }
         catch (e) { toast(e.message); }
-        draw();
+        keepScroll(draw);
       });
-      if ($('#capture')) $('#capture').onclick = async e => {
-        busy(e.currentTarget, true);
-        try { const r = await api('POST', 'capture'); await backToChat(r.receipt, '請回到聊天室，直接傳送藥袋照片'); }
-        catch (err) { toast(err.message); } busy(e.currentTarget, false);
-      };
-      const sw = $('#remSw');
-      if (sw) sw.onclick = () => { if (rem.enabled) { offConfirm = true; draw(); } else setRem({enabled: true}); };
-      if ($('#offNo')) { $('#offNo').onclick = () => { offConfirm = false; draw(); }; $('#offYes').onclick = () => { offConfirm = false; setRem({enabled: false}); }; }
+      const on = $('#remOn'); if (on) on.onclick = () => setRem({enabled: true});
+      const off = $('#remOff'); if (off) off.onclick = () => { offConfirm = true; keepScroll(draw); };
+      if ($('#offNo')) { $('#offNo').onclick = () => { offConfirm = false; keepScroll(draw); }; $('#offYes').onclick = () => { offConfirm = false; setRem({enabled: false}); }; }
       $$('[data-contact]').forEach(b => b.onclick = () => setRem({contact: b.dataset.contact, allow: b.getAttribute('aria-pressed') !== 'true'}));
     };
     const setRem = async change => {
-      try { const r = await api('POST', 'reminders', change); rem = r.reminders; if (r.receipt) sendReceipt(r.receipt); }
+      try { const r = await api('POST', 'reminders', change); rem = r.reminders; if (r.receipt) sendReceipt(r.receipt); toast('已更新提醒設定'); }
       catch (e) { toast(e.message); }
-      draw();
+      keepScroll(draw);
     };
     Promise.all([api('GET', 'medications'), api('GET', 'reminders').catch(() => null), api('GET', 'today').catch(() => null)])
       .then(([m, r, t]) => { meds = m; rem = r && r.reminders; today = t; draw(); })
       .catch(e => fail(e.message));
   }
 
-  /* ---------------- 不舒服回報 ---------------- */
+  /* ---------- 4 不舒服回報：只有一件事，不分區 ---------- */
   function pageSick() {
     const chosen = new Set();
-    app.innerHTML = `<h1>哪裡不舒服？</h1><p class="sub">可以複選，也可以只寫其他</p>
-      <div class="sym">${SYMPTOMS.map(([s, icon, color]) => `<button data-sym="${esc(s)}" aria-pressed="false"><i class="ti ti-${icon}" style="color:${color}" aria-hidden="true"></i>${esc(s)}</button>`).join('')}</div>
-      <div class="fm"><label for="other">其他狀況</label><input id="other" maxlength="100" placeholder="例如：胸悶、皮膚癢" autocomplete="off"></div>
-      <div class="note err" id="hint"></div><button class="go" id="send">送出</button>
-      <p class="note">胸痛、呼吸困難、意識不清等緊急狀況，請直接撥打 119 或使用圖文選單的「緊急求助」。</p>`;
-    $$('[data-sym]').forEach(b => b.onclick = () => {
-      const on = b.getAttribute('aria-pressed') !== 'true';
-      b.setAttribute('aria-pressed', on); on ? chosen.add(b.dataset.sym) : chosen.delete(b.dataset.sym);
-      $('#hint').textContent = '';
-    });
-    $('#send').onclick = async e => {
-      const other = $('#other').value.trim();
-      if (!chosen.size && !other) { $('#hint').textContent = '請先選一項，或寫下其他狀況'; return; }
-      busy(e.currentTarget, true);
-      try {
-        const r = await api('POST', 'discomfort', {symptoms: [...chosen], other});
-        if (await sendReceipt(r.receipt)) { liff.closeWindow(); return; }
-        app.innerHTML = '<div class="cd done-screen"><i class="ti ti-circle-check" aria-hidden="true"></i><h2>已記錄</h2><p class="note">家屬端可在「不舒服紀錄」中查看。</p></div>';
-      } catch (err) { toast(err.message); busy(e.currentTarget, false); }
+    let other = false, otherText = '';
+    const draw = () => {
+      const n = chosen.size + (other ? 1 : 0);
+      layout('sick', '可以選很多個，最後按送出', [], `<p class="ask">哪裡不舒服？</p>
+        <div class="tiles">${SYMPTOMS.map(([s, ic]) => `<button class="tile" data-sym="${esc(s)}" aria-pressed="${chosen.has(s)}">${img(ic)}<b>${esc(s)}</b></button>`).join('')}
+          <button class="tile" id="other" aria-pressed="${other}">${img('ds_4')}<b>其他問題</b></button></div>
+        <div class="pad">${other ? `<div class="fm"><input id="otherText" maxlength="100" placeholder="例如：胸悶、皮膚癢" aria-label="其他不舒服" autocomplete="off" value="${esc(otherText)}"></div>` : ''}
+          <div class="note err" id="hint"></div><button class="go" id="send">送出${n ? `（${n} 項）` : ''}</button>
+          <p class="note">胸痛、呼吸困難、意識不清等緊急狀況，請直接撥打 119 或使用圖文選單的「緊急求助」。</p></div>`);
+      const t = $('#otherText'); if (t) t.oninput = () => { otherText = t.value; };
+      $$('[data-sym]').forEach(b => b.onclick = () => { const s = b.dataset.sym; chosen.has(s) ? chosen.delete(s) : chosen.add(s); keepScroll(draw); });
+      $('#other').onclick = () => { other = !other; keepScroll(draw); if (other) $('#otherText').focus(); };
+      $('#send').onclick = async e => {
+        const text = other ? otherText.trim() : '';
+        if (!chosen.size && !text) { $('#hint').textContent = other ? '請寫下不舒服的狀況' : '請先選一項'; return; }
+        busy(e.currentTarget, true);
+        try {
+          const r = await api('POST', 'discomfort', {symptoms: [...chosen], other: text});
+          if (await sendReceipt(r.receipt)) { liff.closeWindow(); return; }
+          $('.tiles').remove(); $('.ask').remove();
+          $('.pad').innerHTML = `<div class="done-screen">${img('main_3')}<h2>已記錄</h2><p class="hint">家屬端可在「不舒服紀錄」中查看。</p></div>`;
+        } catch (err) { toast(err.message); busy(e.currentTarget, false); }
+      };
     };
+    draw();
   }
 
-  /* ---------------- 行事曆 ---------------- */
+  /* ---------- 日期時間選擇（大按鈕） ---------- */
+  const parseDT = v => { const [d, t] = v.split('T'); const [y, m, dd] = d.split('-').map(Number); const [h, mi] = t.split(':').map(Number); return {y, m, d: dd, h, mi, vy: y, vm: m, tab: 'd'}; };
+  const dtVal = p => `${p.y}-${pad(p.m)}-${pad(p.d)}T${pad(p.h)}:${pad(p.mi)}`;
+  const dayStr = p => `${p.y}-${pad(p.m)}-${pad(p.d)}`;
+  const fmtDT = v => { const p = parseDT(v); const w = WD[new Date(p.y, p.m - 1, p.d).getDay()]; return `${p.m}月${p.d}日（${w}）${p.h < 12 ? '上午' : '下午'} ${p.h % 12 || 12}:${pad(p.mi)}`; };
+  function sheet(html, bind) {
+    const o = document.createElement('div'); o.className = 'dp';
+    const render = () => { o.innerHTML = `<div class="dpb" role="dialog">${html()}</div>`; bind(o, render, () => o.remove()); };
+    o.onclick = e => { if (e.target === o) o.remove(); };
+    render(); document.body.append(o); requestAnimationFrame(() => o.classList.add('on'));
+  }
+  function pickDT(value, minDay, ok) {
+    const p = parseDT(value);
+    const quick = [['今天', 0], ['明天', 1], ['後天', 2], ['下星期', 7]].map(([l, n]) => { const x = new Date(minDay + 'T00:00'); x.setDate(x.getDate() + n); return [l, `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`]; });
+    const grid = () => {
+      const first = new Date(p.vy, p.vm - 1, 1).getDay(), n = new Date(p.vy, p.vm, 0).getDate();
+      let c = '<span></span>'.repeat(first);
+      for (let d = 1; d <= n; d++) { const ds = `${p.vy}-${pad(p.vm)}-${pad(d)}`; c += `<button data-day="${ds}" class="${ds === minDay ? 'td' : ''} ${ds === dayStr(p) ? 'sel' : ''}" ${ds < minDay ? 'disabled' : ''} aria-label="${p.vm}月${d}日">${d}</button>`; }
+      return `<div class="mh"><button data-mv="-1" aria-label="上個月">‹</button><b>${p.vy}年${p.vm}月</b><button data-mv="1" aria-label="下個月">›</button></div><div class="wk">${[...WD].map(w => `<span>${w}</span>`).join('')}</div><div class="mg">${c}</div>`;
+    };
+    sheet(() => `<div class="dph"><b>選擇日期和時間</b><button data-x aria-label="關閉">✕</button></div>
+      <div class="tabs"><button data-tab="d" class="${p.tab === 'd' ? 'on' : ''}">① 選日子</button><button data-tab="t" class="${p.tab === 't' ? 'on' : ''}">② 選時間</button></div>
+      ${p.tab === 'd' ? `<div class="qd">${quick.map(([l, ds]) => `<button data-day="${ds}" class="${ds === dayStr(p) ? 'on' : ''}">${l}</button>`).join('')}</div>${grid()}`
+        : `<div class="clk"><div class="ap">${['上午', '下午'].map((l, i) => `<button data-ap="${i}" class="${(p.h >= 12) === !!i ? 'on' : ''}">${l}</button>`).join('')}</div>
+          <div class="dig"><div class="cc"><button data-hu="1" aria-label="多一小時">▲</button><b>${p.h % 12 || 12}</b><button data-hu="-1" aria-label="少一小時">▼</button><small>點</small></div><span class="colon">:</span>
+          <div class="cc"><button data-mu="5" aria-label="多五分鐘">▲</button><b>${pad(p.mi)}</b><button data-mu="-5" aria-label="少五分鐘">▼</button><small>分</small></div></div></div>`}
+      <div class="pres">選好的時間：<b>${fmtDT(dtVal(p))}</b></div>
+      <div class="two"><button class="sec" data-x>取消</button><button class="go sm" data-ok>確定</button></div>`,
+    (o, render, close) => {
+      o.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
+      o.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { p.tab = b.dataset.tab; render(); });
+      o.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => { p.vm += +b.dataset.mv; if (p.vm > 12) { p.vm = 1; p.vy++; } if (p.vm < 1) { p.vm = 12; p.vy--; } render(); });
+      o.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { const [y, m, d] = b.dataset.day.split('-').map(Number); Object.assign(p, {y, m, d, vy: y, vm: m, tab: 't'}); render(); });
+      o.querySelectorAll('[data-ap]').forEach(b => b.onclick = () => { if ((p.h >= 12) !== !!+b.dataset.ap) p.h = (p.h + 12) % 24; render(); });
+      o.querySelectorAll('[data-hu]').forEach(b => b.onclick = () => { const pm = p.h >= 12; let h = (p.h % 12 || 12) + +b.dataset.hu; if (h > 12) h = 1; if (h < 1) h = 12; p.h = (h % 12) + (pm ? 12 : 0); render(); });
+      o.querySelectorAll('[data-mu]').forEach(b => b.onclick = () => { p.mi = ((p.mi + +b.dataset.mu) % 60 + 60) % 60; p.mi -= p.mi % 5; render(); });
+      o.querySelector('[data-ok]').onclick = () => { close(); ok(dtVal(p)); };
+    });
+  }
+
+  /* ---------- 5 行事曆：我的行程／回診提醒／看診資料 ---------- */
   function pageCalendar() {
-    let data = null, edit = null, del = null;
+    const nav = [{t: '我的行程', ic: 'main_4'}, {t: '回診提醒', ic: 'cal_3'}, {t: '看診資料', ic: 'cal_4'}];
+    let data = null;
+    const edit = e => {
+      const minDay = data.min.slice(0, 10);
+      const st = {title: e ? e.title : '', location: e ? e.location : '', dt: e ? e.starts_at : `${minDay}T09:00`, confirm: false, err: ''};
+      if (!e) { const x = new Date(minDay + 'T09:00'); x.setDate(x.getDate() + 1); st.dt = `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T09:00`; }
+      sheet(() => `<div class="dph"><b>${e ? '修改行程' : '新增行程'}</b><button data-x aria-label="關閉">✕</button></div>
+        <div class="fm"><label>行程名稱<input id="edTitle" maxlength="40" placeholder="例如：回診、領藥" value="${esc(st.title)}" ${e ? 'readonly' : ''}></label>
+          ${e ? '' : `<label>地點（可不填）<input id="edPlace" maxlength="100" value="${esc(st.location)}"></label>`}
+          <div><b style="font-weight:500">日期時間</b></div><button class="dtf" data-f><i class="ti ti-calendar" aria-hidden="true"></i><span>${fmtDT(st.dt)}</span><small>點這裡選日子和時間</small></button></div>
+        <div class="note err">${esc(st.err)}</div>
+        ${e && st.confirm ? `<div class="warn">確定刪除「${esc(e.title)}」？<div class="two"><button class="sec" data-nc>不要刪</button><button class="go red sm" data-dl>確認刪除</button></div></div>` : ''}
+        <div class="two"><button class="sec" data-x>取消</button><button class="go sm" data-ok>${e ? '儲存' : '新增'}</button></div>
+        ${e && !st.confirm ? '<button class="del" data-del>刪除這個行程</button>' : ''}`,
+      (o, render, close) => {
+        const t = o.querySelector('#edTitle'), pl = o.querySelector('#edPlace');
+        if (t) t.oninput = () => { st.title = t.value; };
+        if (pl) pl.oninput = () => { st.location = pl.value; };
+        o.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
+        o.querySelector('[data-f]').onclick = () => pickDT(st.dt, minDay, v => { st.dt = v; render(); });
+        const d = o.querySelector('[data-del]'); if (d) d.onclick = () => { st.confirm = true; render(); };
+        const nc = o.querySelector('[data-nc]'); if (nc) nc.onclick = () => { st.confirm = false; render(); };
+        const dl = o.querySelector('[data-dl]'); if (dl) dl.onclick = () => { close(); change('DELETE', `calendar/${encodeURIComponent(e.id)}`); };
+        o.querySelector('[data-ok]').onclick = () => {
+          st.title = st.title.trim();
+          if (!st.title) { st.err = '請先填行程名稱'; render(); return; }
+          close();
+          if (e) change('PATCH', `calendar/${encodeURIComponent(e.id)}`, {starts_at: st.dt});
+          else change('POST', 'calendar', {title: st.title, location: st.location.trim(), starts_at: st.dt});
+        };
+      });
+    };
+    const change = async (method, path, body) => {
+      try {
+        const r = await api(method, path, body); data = r.calendar; sendReceipt(r.receipt);
+        toast(method === 'DELETE' ? '已刪除行程' : method === 'POST' ? '已加入行程' : '已修改時間');
+      } catch (e) { toast(e.message); }
+      keepScroll(draw);
+    };
     const draw = () => {
-      const list = data.events.map(e => {
-        const x = fmtDate(e.starts_at);
-        const tools = edit === e.id
-          ? `<div class="fm" style="margin-top:10px"><input type="datetime-local" id="newDt" value="${esc(e.starts_at)}" min="${esc(data.min)}" aria-label="新的日期時間"><div class="two"><button class="sec" data-close="1">取消</button><button class="go" data-save="${esc(e.id)}" style="padding:10px;font-size:16px">儲存</button></div></div>`
-          : del === e.id
-            ? `<div class="warnbox">確定刪除「${esc(e.title)}」？<div class="two"><button class="sec" data-close="1">取消</button><button class="go red" data-remove="${esc(e.id)}" style="padding:10px;font-size:16px">確認刪除</button></div></div>`
-            : `<div class="two"><button class="sec" data-edit="${esc(e.id)}">改時間</button><button class="sec" data-del="${esc(e.id)}">刪除</button></div>`;
-        const countdown = e.follow_up && e.days_left >= 0 ? `<div class="tagline note">${e.days_left === 0 ? '今天回診' : `距離回診 ${e.days_left} 天`}</div>` : '';
-        return `<section class="cd"><div class="ev"><div class="dt"><small>${x.m}月</small><b>${x.d}</b><small>${x.w}</small></div>
-          <div><div class="evt">${esc(e.title)}${e.follow_up ? '<span class="bd">回診</span>' : ''}</div><div class="note">${esc(x.t)}　${esc(e.location || '地點未填寫')}</div>${countdown}</div></div>${tools}</section>`;
-      }).join('') || '<section class="cd"><div class="wait">目前沒有行程</div></section>';
-      app.innerHTML = `<h1>行事曆</h1><p class="sub">${esc(data.patient_name)}</p>${list}
-        <section class="cd fm"><h2 style="margin:0">新增行程</h2>
-          <input id="title" maxlength="40" placeholder="行程名稱，例如：回診、領藥" aria-label="行程名稱" autocomplete="off">
-          <input id="place" maxlength="100" placeholder="地點（可不填）" aria-label="地點" autocomplete="off">
-          <input type="datetime-local" id="when" min="${esc(data.min)}" aria-label="日期時間">
-          <div class="note err" id="addErr"></div><button class="go" id="add">新增</button></section>
-        <button class="go ghost" id="visit"><i class="ti ti-report-medical" aria-hidden="true"></i>看診資料（給醫師看）</button>`;
-      $$('[data-edit]').forEach(b => b.onclick = () => { edit = b.dataset.edit; del = null; draw(); });
-      $$('[data-del]').forEach(b => b.onclick = () => { del = b.dataset.del; edit = null; draw(); });
-      $$('[data-close]').forEach(b => b.onclick = () => { edit = del = null; draw(); });
-      $$('[data-save]').forEach(b => b.onclick = () => change(b, 'PATCH', b.dataset.save, {starts_at: $('#newDt').value}));
-      $$('[data-remove]').forEach(b => b.onclick = () => change(b, 'DELETE', b.dataset.remove));
-      $('#add').onclick = async e => {
-        const title = $('#title').value.trim(), when = $('#when').value;
-        if (!title || !when) { $('#addErr').textContent = '請填行程名稱和日期時間'; return; }
-        busy(e.currentTarget, true);
-        try { const r = await api('POST', 'calendar', {title, location: $('#place').value.trim(), starts_at: when}); data = r.calendar; sendReceipt(r.receipt); toast('行程新增完成'); }
-        catch (err) { toast(err.message); }
-        draw();
-      };
+      const ev = data.events;
+      const fu = ev.filter(e => e.follow_up && e.days_left >= 0);
+      const cards = ev.map(e => {
+        const x = new Date(e.starts_at.slice(0, 10) + 'T00:00');
+        return `<div class="evc"><div class="dt"><small>${x.getMonth() + 1}月</small><b>${x.getDate()}</b><small>週${WD[x.getDay()]}</small></div>
+          <div class="evi"><b>${esc(e.title)}</b><small>${fmtDT(e.starts_at).replace(/^.*）/, '')}・${e.follow_up ? '原訂回診' : '自行新增'}</small>${e.location ? `<small>${esc(e.location)}</small>` : ''}</div>
+          <button class="sec auto" data-edit="${esc(e.id)}">修改</button></div>`;
+      }).join('');
+      layout('calendar', data.patient_name, nav,
+        section(0, nav[0], '<button class="go" id="add">＋ 新增行程</button>' + (cards || '<div class="empty">目前沒有行程，按上面「新增行程」</div>'), `${ev.length} 個行程・點「修改」可以改時間或刪除`) +
+        section(1, nav[1], fu.map(e => `<div class="remind"><b>${e.days_left === 0 ? '今天' : e.days_left + ' 天後'}</b><div>${esc(e.title)}<br>${fmtDT(e.starts_at)}<br>${esc(e.location || '地點未填寫')}</div></div>`).join('') || '<div class="empty">目前沒有回診單建立的回診提醒</div>', '回診前一天會在聊天室提醒') +
+        section(2, nav[2], '<div class="hint">近 7 天的服藥、不舒服回報、心率、血氧。看診時打開給醫師看。</div><button class="go" id="visit">打開看診資料</button>', '給醫師看'));
+      $('#add').onclick = () => edit(null);
+      $$('[data-edit]').forEach(b => b.onclick = () => edit(data.events.find(e => e.id === b.dataset.edit)));
       $('#visit').onclick = async e => {
         busy(e.currentTarget, true);
         try { const r = await api('POST', 'visit-report'); liff.openWindow({url: r.url, external: false}); }
         catch (err) { toast(err.message); } busy(e.currentTarget, false);
       };
     };
-    const change = async (button, method, id, body) => {
-      busy(button, true);
-      try { const r = await api(method, `calendar/${encodeURIComponent(id)}`, body); data = r.calendar; edit = del = null; sendReceipt(r.receipt); toast(method === 'DELETE' ? '已刪除' : '已修改'); }
-      catch (e) { toast(e.message); }
-      draw();
-    };
     api('GET', 'calendar').then(r => { data = r; draw(); }).catch(e => fail(e.message));
   }
 
-  const PAGES = {today: pageToday, mine: pageMine, sick: pageSick, calendar: pageCalendar};
+  const PAGES = {today: pageToday, ask: pageAsk, mine: pageMine, sick: pageSick, calendar: pageCalendar};
 
   async function start() {
     if (!LIFF_ID || LIFF_ID === '__LIFF_ID__') return fail('LIFF 尚未設定，請聯絡管理員。');
@@ -302,6 +390,7 @@
     catch (e) { return fail('無法開啟頁面，請從 LINE 圖文選單重新進入。'); }
     if (!liff.isLoggedIn()) { liff.login({redirectUri: location.href}); return; }
     const page = location.pathname.replace(/\/+$/, '').split('/').pop();
+    window.scrollTo(0, 0);
     (PAGES[page] || pageToday)();
   }
   start();

@@ -116,14 +116,16 @@ MENU_DEFINITIONS = {
             "areas": [
                 main_area(0, 0, 833, "today", "elder_today_medication", "今日用藥"),
                 main_area(834, 0, 833, "mine", "elder_my_medication", "我的藥物"),
-                main_area(1663, 0, 837, "today", "elder_medication_report", "我已服藥"),
+                # 有 LIFF 時右上改成「問藥・拍藥袋」，「我已服藥」併進今日用藥。
+                main_area(1663, 0, 837, "ask", "elder_medication_report", "問藥・拍藥袋"),
                 main_area(0, 843, 833, "sick", "elder_discomfort", "不舒服回報"),
                 main_area(834, 843, 833, "calendar", "elder_calendar", "行事曆"),
                 # 緊急求助不等網頁載入，維持子選單。
                 main_area(1663, 843, 837, None, "elder_sos", "緊急求助"),
             ],
         },
-        "image": "elder_main_menu.jpg",
+        # 新主選單圖（右上是問藥・拍藥袋）只在接 LIFF 時使用。
+        "image": "elder_main_menu_b.jpg" if liff_page_url("ask") else "elder_main_menu.jpg",
         "alias": "elder_main",
     },
     "today_medication": {
