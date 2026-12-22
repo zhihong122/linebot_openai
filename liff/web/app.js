@@ -465,6 +465,8 @@
     try { await liff.init({liffId: LIFF_ID, withLoginOnExternalBrowser: true}); }
     catch (e) { return fail('無法開啟頁面，請從 LINE 圖文選單重新進入。'); }
     if (!liff.isLoggedIn()) { liff.login({redirectUri: location.href}); return; }
+    // 從 liff.line.me/<id>/<page> 進來時先落在 /liff/?liff.state=…，SDK 會自己轉到正確頁面，這裡不要先畫今日用藥。
+    if (new URLSearchParams(location.search).has('liff.state')) return;
     const page = location.pathname.replace(/\/+$/, '').split('/').pop();
     window.scrollTo(0, 0);
     (PAGES[page] || pageToday)();
