@@ -188,7 +188,7 @@
   /* ---------- 3 我的藥物：我的藥・還剩多少／用藥管理 ---------- */
   function pageMine() {
     const nav = [{t: '我的藥・還剩多少', ic: 'mymed_0'}, {t: '用藥管理', ic: 'mymed_4'}];
-    let meds = null, rem = null, today = null, stopId = null, reason = null, offConfirm = false;
+    let meds = null, rem = null, today = null, stopId = null, reason = null, offConfirm = false, showStop = false;
     const md = s => { const [, m, d] = s.split('-'); return `${+m}/${+d}`; };
     const card = d => {
       const low = d.days_left != null && d.days_left <= 7;
@@ -214,12 +214,16 @@
             <div class="note">停藥前仍建議先詢問醫師或藥師。原始藥單與服藥紀錄會保留。</div><div class="note err" id="stopErr"></div>
             <div class="two"><button class="sec" data-cancel="1">取消</button><button class="go red sm" data-confirm="${esc(d.id)}">確認停用</button></div></div>`
         : `<div class="tg">${esc(d.name)}<button class="sec auto" data-stop="${esc(d.id)}">停用</button></div>`).join('') || '<div class="hint">目前沒有可停用的藥物。</div>';
+      // 平常收起來，按了才列出藥物，避免誤按停用。
+      const stopBox = showStop
+        ? `<div class="hint">醫師叫你停藥，或吃了不舒服想先停，才需要用。停用後會通知家屬。</div>${stop}<button class="sec" id="stopFold">收起來 ▴</button>`
+        : `<button class="sec" id="stopFold">要停用某一顆藥 ▾</button>`;
       const contacts = rem && rem.available && rem.enabled
         ? '<div class="hint">未回報滿 60 分鐘，打開的人會收到您的姓名和服藥時段。</div>' + (rem.contacts.map(c => `<div class="tg">${esc(c.name)}<button class="sw" data-contact="${esc(c.key)}" aria-label="通知 ${esc(c.name)}" aria-pressed="${c.allowed}"></button></div>`).join('') || '<div class="hint">目前沒有可通知的家屬或看護。</div>')
         : '<div class="hint">要先開啟服藥提醒，才能選通知對象。</div>';
       return h('mm_0', '服藥時間') + (times || '<div class="hint">今天沒有服藥排程。</div>') + '<div class="note">未回報不代表漏服。</div>' +
         '<hr>' + h(rem && rem.enabled ? 'mm_1' : 'mm_2', rem && rem.enabled ? '服藥提醒：開啟中' : '服藥提醒：已關閉') + remind +
-        '<hr>' + h('mm_3', '停用藥物') + stop + '<hr>' + h('mm_4', '通知對象') + contacts;
+        '<hr>' + h('mm_3', '停用藥物') + stopBox + '<hr>' + h('mm_4', '通知對象') + contacts;
     };
     const draw = () => {
       const on = meds.current;
@@ -243,6 +247,7 @@
         catch (e) { toast(e.message); }
         keepScroll(draw);
       });
+      const fold = $('#stopFold'); if (fold) fold.onclick = () => { showStop = !showStop; stopId = null; keepScroll(draw); };
       const on = $('#remOn'); if (on) on.onclick = () => setRem({enabled: true});
       const off = $('#remOff'); if (off) off.onclick = () => { offConfirm = true; keepScroll(draw); };
       if ($('#offNo')) { $('#offNo').onclick = () => { offConfirm = false; keepScroll(draw); }; $('#offYes').onclick = () => { offConfirm = false; setRem({enabled: false}); }; }
