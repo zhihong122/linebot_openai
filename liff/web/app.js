@@ -74,7 +74,7 @@
 
   /* ---------- 共用版面：頁首、目錄、區塊 ---------- */
   let spyOff = null;
-  // style：'tiles'＝今日用藥、我的藥物（頁首＋格子目錄）；'chips'＝其他頁（目錄是會換行的長條按鈕）
+  // style：'tiles'＝今日用藥、我的藥物（頁首＋格子目錄）；'chips'＝其他頁（沒有頁首，目錄是三格大按鈕）
   function layout(page, sub, nav, body, style = 'tiles') {
     if (!alive()) return;
     const [name, icon, color] = PAGE[page];
@@ -83,8 +83,9 @@
     const badge = n => n.st === 'now' ? '<span class="badge">現在</span>' : n.st === 'done' ? '<span class="badge ok">✓</span>' : '';
     let navHtml = '';
     if (nav.length && style === 'chips') {
-      navHtml = `<nav class="nav chips" aria-label="這一頁的部分">${nav.map((n, i) =>
-        `<button data-j="${i}" class="${n.st || ''}">${img(n.ic)}<em>${i + 1}</em><span>${esc(n.t)}</span>${badge(n)}</button>`).join('')}</nav>`;
+      // 其他頁的目錄：一排最多三格，每格「編號＋圖示＋名稱」，多的換行，不藏後面的。
+      navHtml = `<nav class="nav big" style="grid-template-columns:repeat(${Math.min(nav.length, 3)},1fr)" aria-label="這一頁的部分">${nav.map((n, i) =>
+        `<button data-j="${i}" class="${n.st || ''}"><span class="no">${i + 1}</span>${img(n.ic)}<span class="lb">${esc(n.t)}</span>${badge(n)}</button>`).join('')}</nav>`;
     } else if (nav.length) {
       navHtml = `<nav class="nav" style="grid-template-columns:repeat(${nav.length},1fr)" aria-label="這一頁的部分">${nav.map((n, i) =>
         `<button data-j="${i}" class="${n.st || ''} ${nav.length <= 2 ? 'wide' : ''}">${img(n.ic)}<span class="no">${i + 1}</span>${esc(n.t)}${badge(n)}</button>`).join('')}</nav>`;
