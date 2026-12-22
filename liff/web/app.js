@@ -65,7 +65,7 @@
 
   /* ---------- 共用版面：頁首、目錄、區塊 ---------- */
   let spyOff = null;
-  // style：'tiles'＝今日用藥、我的藥物（頁首＋格子目錄）；'chips'＝其他頁（目錄是會換行的長條按鈕，下方有回到主選單）
+  // style：'tiles'＝今日用藥、我的藥物（頁首＋格子目錄）；'chips'＝其他頁（目錄是會換行的長條按鈕）
   function layout(page, sub, nav, body, style = 'tiles') {
     const [name, icon, color] = PAGE[page];
     document.documentElement.style.setProperty('--fc', color);
@@ -80,7 +80,8 @@
         `<button data-j="${i}" class="${n.st || ''} ${nav.length <= 2 ? 'wide' : ''}">${img(n.ic)}<span class="no">${i + 1}</span>${esc(n.t)}${badge(n)}</button>`).join('')}</nav>`;
     }
     const head = style === 'chips' ? '' : `<header class="top">${img(icon)}<div><b>${esc(name)}</b><small>${esc(sub)}</small></div></header>`;
-    const foot = style === 'chips' ? '<div class="lf"><button class="home" id="home"><i class="ti ti-layout-grid" aria-hidden="true"></i> 回到主選單</button></div>' : '';
+    // 每頁最下面固定「回到主選單」：關掉頁面，回到聊天室和主選單。
+    const foot = '<div class="lf"><button class="home" id="home"><i class="ti ti-layout-grid" aria-hidden="true"></i> 回到主選單</button></div>';
     app.innerHTML = `${head}${navHtml}${body}${foot}`;
     const home = $('#home'); if (home) home.onclick = () => liff.closeWindow();
     $$('.nav [data-j]').forEach(b => b.onclick = () => document.getElementById('sx' + b.dataset.j).scrollIntoView({behavior: 'smooth', block: 'start'}));
