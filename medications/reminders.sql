@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS med_reminder_settings (
     enabled_at timestamptz NOT NULL,
     contacts text[] NOT NULL DEFAULT '{}'
 );
+-- muted：只關長者本人的提醒；未回報通知一律送給家屬與看護。
+ALTER TABLE med_reminder_settings ADD COLUMN IF NOT EXISTS muted boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS med_reminder_slots (
     token uuid PRIMARY KEY,
     patient text NOT NULL,

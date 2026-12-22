@@ -107,7 +107,6 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
 
     def test_repeat_and_contacts_across_midnight(self):
-        self.setting("開啟未回報通知")
         self.sql("DELETE FROM medication_schedules WHERE id=4")
         for n in (0, 29, 30, 35, 59, 60, 65, 95):
             self.tick(n)
@@ -116,12 +115,12 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.cur.fetchall(), [("scheduled",)])
 
     def test_revoked_and_new_connections(self):
-        self.setting("開啟未回報通知")
+        # 通知對象跟著目前的綁定走：解除的人不再收到，新綁定的人不用授權就會收到。
         self.sql("UPDATE caregiver_patient_assignments SET is_active=false; UPDATE families SET is_active=false")
         self.sql("INSERT INTO families VALUES(2,true); INSERT INTO family_members VALUES(1,2,'elderly',true),(4,2,'family',true)")
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
         self.tick(60)
-        self.assertNotIn("X", [x[0] for x in self.sent])
-        self.assertFalse(any(x[0]!="E" for x in self.sent))
+        self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["X"])
 
     def test_retry_and_disable(self):
         self.assertEqual(self.tick(0, False)["failed"], 1)
@@ -130,7 +129,8 @@ class Flow(unittest.TestCase):
         self.setting("關閉服藥提醒")
         self.tick(30)
         self.assertEqual(len(self.sent), 2)
-        self.assertFalse(self.click(self.button())[1])
+        # 本人提醒關了，舊的按鈕仍可用來回報。
+        self.assertIn("・A", self.click(self.button())[0])
 
     def test_snooze(self):
         self.sql("DELETE FROM medication_schedules WHERE id=4")
@@ -140,7 +140,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         for n in (11,30,60):
             self.tick(n)
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(sorted(x[0] for x in self.sent), ["C", "E", "E", "F"])
 
     def test_stale_confirmation(self):
         self.tick(0)
@@ -150,19 +150,23 @@ class Flow(unittest.TestCase):
         self.sql("SELECT count(*) FROM medication_logs WHERE status='taken'")
         self.assertEqual(self.cur.fetchone()[0], 0)
 
-    def test_contact_selection_and_cancel(self):
-        def menu(data):
-            with self.db:
-                return r.settings(self.cur, "E", "通知對象", self.now, data)
-        text, buttons = menu({})
-        self.assertIn("目前授權 0 人", text)
-        grant = parse_qs(next(payload for label, payload in buttons if label.endswith(" F")))
-        self.assertIn("目前授權 1 人", menu(grant)[0])
-        self.assertIn("目前授權 1 人", menu(grant)[0])
-        self.assertIn("目前授權 0 人", menu(parse_qs(next(payload for label, payload in menu({})[1] if label.endswith(" F"))))[0])
-        menu(grant)
+    def test_contacts_are_always_notified(self):
+        with self.db:
+            text, buttons = r.settings(self.cur, "E", "通知對象", self.now)
+        self.assertIn("C、F", text)
+        self.assertIn("不能關閉", text)
+        self.assertEqual(buttons, [])
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
         self.tick(60)
-        self.assertEqual([x[0] for x in self.sent if x[0] != "E"], ["F"])
+        self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["C", "F"])
+
+    def test_worker_enrolls_every_elder(self):
+        self.sql("DELETE FROM med_reminder_settings; DELETE FROM medication_schedules WHERE id=4")
+        self.tick(-1)
+        self.sql("SELECT patient, muted FROM med_reminder_settings")
+        self.assertEqual(self.cur.fetchall(), [("7", False)])
+        self.tick(60)
+        self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["C", "F"])
 
     def test_disable_requires_confirmation(self):
         _, buttons = self.setting("確認關閉")
@@ -172,6 +176,8 @@ class Flow(unittest.TestCase):
         self.setting("關閉服藥提醒")
         self.tick(30)
         self.assertEqual(len(self.sent), 1)
+        self.tick(60)
+        self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["C", "F"])
 
 
     def test_resolved_owner(self):

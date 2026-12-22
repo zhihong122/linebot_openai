@@ -1,5 +1,5 @@
 /* 安心藥管家：長者端 LIFF 頁面
- * 頁面：/liff/today（今日用藥：現在要吃的藥＋我吃了）、/liff/mine（我的藥物，含問藥・拍藥袋；/liff/ask 同頁）、
+ * 頁面：/liff/today（今日用藥：現在要吃的藥＋我吃了）、/liff/mine（我的藥物，含問藥；/liff/ask 同頁）、
  *       /liff/sick（不舒服回報）、/liff/calendar（行事曆）
  * 每頁用主選單同一張圖示；有多個部分時，頂端是編號目錄，每個部分有色帶標題列。
  * 所有 API 都帶 ID token，後端驗證後才知道是誰；前端不傳 userId 或 patient_id。
@@ -204,9 +204,9 @@
       const times = today ? today.slots.filter(s => s.items.length).map(s => `<div class="sr"><b>${esc(s.name)}</b><span>${esc(s.time || '')}</span>${s.taken ? '<em class="y">已服</em>' : '<em class="n">尚未回報</em>'}</div>`).join('') : '';
       let remind;
       if (!rem || !rem.available) remind = `<div class="hint">${esc(rem ? rem.message : '暫時無法讀取提醒設定')}</div>`;
-      else if (!rem.enabled) remind = '<div class="hint">目前不會收到服藥提醒。</div><button class="go sm" id="remOn">開啟提醒</button>';
-      else if (offConfirm) remind = `<div class="warn">關閉後，本人及照護人員都不再收到服藥通知。原有排程與紀錄會保留。<div class="two"><button class="sec" id="offNo">取消</button><button class="go red sm" id="offYes">確認關閉</button></div></div>`;
-      else remind = `<div class="hint">滿 30 分鐘未回報會再提醒一次。${rem.worker ? '<br>' + esc(rem.worker) : ''}</div><button class="sec" id="remOff">關閉提醒</button>`;
+      else if (!rem.enabled) remind = '<div class="hint">你目前不會收到服藥提醒。</div><button class="go sm" id="remOn">開啟我的提醒</button>';
+      else if (offConfirm) remind = `<div class="warn">關閉後只停止你自己的提醒。家屬和看護仍會在未回報 60 分鐘時收到通知。<div class="two"><button class="sec" id="offNo">取消</button><button class="go red sm" id="offYes">確認關閉</button></div></div>`;
+      else remind = `<div class="hint">滿 30 分鐘未回報會再提醒你一次。${rem.worker ? '<br>' + esc(rem.worker) : ''}</div><button class="sec" id="remOff">關閉我的提醒</button>`;
       const current = meds.current.filter(d => !d.upcoming);
       const stop = current.map(d => stopId === d.id
         ? `<div class="warn"><b>${esc(d.name)}：為什麼要停用？</b><div class="chips">${REASONS.map(r => `<button data-reason="${esc(r)}" aria-pressed="${reason === r}">${esc(r)}</button>`).join('')}</div>
@@ -217,12 +217,12 @@
       const stopBox = showStop
         ? `<div class="hint">醫師叫你停藥，或吃了不舒服想先停，才需要用。停用後會通知家屬。</div>${stop}<button class="sec" id="stopFold">收起來 ▴</button>`
         : `<button class="sec" id="stopFold">要停用某一顆藥 ▾</button>`;
-      const contacts = rem && rem.available && rem.enabled
-        ? '<div class="hint">未回報滿 60 分鐘，打開的人會收到您的姓名和服藥時段。</div>' + (rem.contacts.map(c => `<div class="tg">${esc(c.name)}<button class="sw" data-contact="${esc(c.key)}" aria-label="通知 ${esc(c.name)}" aria-pressed="${c.allowed}"></button></div>`).join('') || '<div class="hint">目前沒有可通知的家屬或看護。</div>')
-        : '<div class="hint">要先開啟服藥提醒，才能選通知對象。</div>';
+      // 家屬和看護一律通知，長者端只顯示、不能改。
+      const notified = rem && rem.available && rem.notified && rem.notified.length
+        ? `<div class="hint">未回報 60 分鐘會通知：<b>${rem.notified.map(esc).join('、')}</b></div>` : '';
       return h('mm_0', '服藥時間') + (times || '<div class="hint">今天沒有服藥排程。</div>') + '<div class="note">未回報不代表漏服。</div>' +
-        '<hr>' + h(rem && rem.enabled ? 'mm_1' : 'mm_2', rem && rem.enabled ? '服藥提醒：開啟中' : '服藥提醒：已關閉') + remind +
-        '<hr>' + h('mm_3', '停用藥物') + stopBox + '<hr>' + h('mm_4', '通知對象') + contacts;
+        '<hr>' + h(rem && rem.enabled ? 'mm_1' : 'mm_2', rem && rem.enabled ? '我的服藥提醒：開啟中' : '我的服藥提醒：已關閉') + remind +
+        notified + '<hr>' + h('mm_3', '停用藥物') + stopBox;
     };
     const draw = () => {
       const on = meds.current;
@@ -230,10 +230,9 @@
       const off = meds.stopped.length ? '<div class="h2" style="margin-top:4px"><b style="color:#777">已經不吃的藥</b></div>' +
         meds.stopped.map(d => `<div class="offrow"><b>${esc(d.name)}</b>${d.dispense_date ? `・${esc(d.dispense_date)} 開藥` : ''}</div>`).join('') : '';
       const lowN = on.filter(d => d.days_left != null && d.days_left <= 7).length;
-      const cam = `<div class="camrow">${img('mymed_3')}<div><b>有新的藥？</b><small>拍藥袋，系統會認出是哪顆藥，再直接問</small></div><button class="go sm" id="capture">拍藥袋</button></div>`;
       layout('mine', meds.patient_name, nav,
-        section(0, nav[0], cam + list + off, `使用中 ${on.length} 種${lowN ? `・${lowN} 種快吃完了` : ''}・按「問這顆藥」直接問`) +
-        section(1, nav[1], manage(), '服藥時間、提醒、停用藥物、通知對象'));
+        section(0, nav[0], list + off, `使用中 ${on.length} 種${lowN ? `・${lowN} 種快吃完了` : ''}・按「問這顆藥」直接問`) +
+        section(1, nav[1], manage(), '服藥時間、提醒、停用藥物'));
       bind();
     };
     const bind = () => {
@@ -242,11 +241,6 @@
         try { const r = await api('POST', `medications/${encodeURIComponent(b.dataset.ask)}/ask`); await backToChat(r.receipt, '請回到聊天室，直接打字問'); }
         catch (e) { toast(e.message); } busy(b, false);
       });
-      $('#capture').onclick = async e => {
-        const b = e.currentTarget; busy(b, true);
-        try { const r = await api('POST', 'capture'); await backToChat(r.receipt, '請回到聊天室，直接傳送藥袋照片'); }
-        catch (err) { toast(err.message); } busy(b, false);
-      };
       $$('[data-stop]').forEach(b => b.onclick = () => { stopId = b.dataset.stop; reason = null; keepScroll(draw); });
       $$('[data-reason]').forEach(b => b.onclick = () => { reason = b.dataset.reason; keepScroll(draw); });
       $$('[data-cancel]').forEach(b => b.onclick = () => { stopId = null; keepScroll(draw); });
@@ -261,7 +255,6 @@
       const on = $('#remOn'); if (on) on.onclick = () => setRem({enabled: true});
       const off = $('#remOff'); if (off) off.onclick = () => { offConfirm = true; keepScroll(draw); };
       if ($('#offNo')) { $('#offNo').onclick = () => { offConfirm = false; keepScroll(draw); }; $('#offYes').onclick = () => { offConfirm = false; setRem({enabled: false}); }; }
-      $$('[data-contact]').forEach(b => b.onclick = () => setRem({contact: b.dataset.contact, allow: b.getAttribute('aria-pressed') !== 'true'}));
     };
     const setRem = async change => {
       try { const r = await api('POST', 'reminders', change); rem = r.reminders; if (r.receipt) sendReceipt(r.receipt); toast('已更新提醒設定'); }
@@ -415,7 +408,7 @@
     api('GET', 'calendar').then(r => { data = r; draw(); }).catch(e => fail(e.message));
   }
 
-  // 問藥・拍藥袋已合併進我的藥物；舊的 /ask 網址也開我的藥物。
+  // 問藥已合併進我的藥物（拍藥袋改由主選單直接在聊天室開相機）；舊的 /ask 網址也開我的藥物。
   const PAGES = {today: pageToday, ask: pageMine, mine: pageMine, sick: pageSick, calendar: pageCalendar};
 
   async function start() {

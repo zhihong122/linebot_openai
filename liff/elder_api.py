@@ -378,20 +378,18 @@ def register_liff(app, svc):
     def elder_reminders(line_user_id, patient, body):
         change = None
         if request.method == "POST":
-            if isinstance(body.get("enabled"), bool):
-                change = {"enabled": body["enabled"]}
-            elif isinstance(body.get("contact"), str) and isinstance(body.get("allow"), bool):
-                change = {"contact": body["contact"][:64], "allow": body["allow"]}
-            else:
+            # 只能開關本人提醒；家屬和看護的未回報通知一律送出，長者端不能改。
+            if not isinstance(body.get("enabled"), bool):
                 raise ApiError("設定資料不正確")
+            change = {"enabled": body["enabled"]}
         state = svc.reminders(line_user_id, patient, change)
         result = {"reminders": state}
         if change and "enabled" in change and state.get("available"):
             if change["enabled"]:
-                text = "已開啟服藥提醒。排程運作時，滿 30 分鐘未回報會再提醒一次。"
+                text = "已開啟您本人的服藥提醒。滿 30 分鐘未回報會再提醒一次。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：開啟", "text", text)
             else:
-                text = "服藥提醒及未回報通知已關閉。原有排程與紀錄會保留。"
+                text = "已關閉您本人的服藥提醒。未回報滿 60 分鐘，家屬和看護仍會收到通知。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：關閉", "text", text)
         return result
 

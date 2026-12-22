@@ -171,8 +171,7 @@ class ElderApi(unittest.TestCase):
         data = self.call("POST", "reminders", {"enabled": False}).get_json()
         self.svc.reminders.assert_called_with("U-elder", ELDER, {"enabled": False})
         self.assertEqual(data["receipt"]["text"], "服藥提醒：關閉")
-        self.call("POST", "reminders", {"contact": "abc", "allow": True})
-        self.svc.reminders.assert_called_with("U-elder", ELDER, {"contact": "abc", "allow": True})
+        self.assertEqual(self.call("POST", "reminders", {"contact": "abc", "allow": False}).status_code, 400)
 
     def test_pages_inject_escaped_liff_id(self):
         with patch.dict("os.environ", {"LIFF_ID": '123-abc"><script>'}):

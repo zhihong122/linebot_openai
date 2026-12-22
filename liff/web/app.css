@@ -232,10 +232,5 @@ main{max-width:560px;margin:0 auto;padding-bottom:calc(32px + env(safe-area-inse
 .others li.off .row{opacity:.55}
 .others .more{padding:0 12px 12px;display:grid;gap:8px}
 .others .more .dl li{background:var(--tile)}
-/* 我的藥物：拍藥袋列、問這顆藥 */
-.camrow{display:flex;align-items:center;gap:10px;border:2px dashed var(--btn-line);background:#f5f9ff;border-radius:14px;padding:10px 12px}
-.camrow img{width:44px;height:44px}
-.camrow div{flex:1}
-.camrow small{display:block;color:var(--mut);font-size:13px}
-.camrow .go{width:auto;flex:none;padding:10px 14px}
+/* 我的藥物：問這顆藥 */
 .askbtn{margin-top:10px}
