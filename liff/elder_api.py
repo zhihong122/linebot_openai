@@ -19,12 +19,13 @@ from . import receipts
 from .auth import LiffAuthError, verify_id_token
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-PAGES = {"today", "ask", "mine", "sick", "calendar"}
+PAGES = {"today", "ask", "capture", "mine", "sick", "calendar"}
 SLOTS = ["breakfast", "lunch", "dinner", "bedtime"]
 SLOT_NAMES = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐", "bedtime": "睡前", "other": "其他時段"}
 SYMPTOMS = ["頭暈", "頭痛", "想吐", "睡不好"]
 STOP_REASONS = ["服用後不舒服", "醫師指示停用", "暫時沒有服用"]
 MAX_BODY = 8192
+MAX_PHOTO = 10 * 1024 * 1024
 
 
 class ApiError(Exception):
@@ -227,11 +228,11 @@ def register_liff(app, svc):
         finally:
             connection.close()
 
-    def api(view):
+    def api(view, limit=MAX_BODY):
         @functools.wraps(view)
         def wrapper(*args, **kwargs):
             try:
-                if request.content_length and request.content_length > MAX_BODY:
+                if request.content_length and request.content_length > limit:
                     raise ApiError("資料太大", 413)
                 header = request.headers.get("Authorization", "")
                 token = header[7:].strip() if header.startswith("Bearer ") else ""
@@ -372,6 +373,31 @@ def register_liff(app, svc):
     def elder_capture(line_user_id, patient, body):
         payload = {"patient_id": str(patient["patient_id"])}
         return {"receipt": receipt(line_user_id, "我要拍藥袋", "capture", "", payload)}
+
+    def photo_api(view):
+        return api(view, MAX_PHOTO)
+
+    @app.route("/liff/api/elder/capture/upload", methods=["POST"], endpoint="liff_elder_upload")
+    @photo_api
+    def elder_upload(line_user_id, patient, body):
+        """頁面上選的藥袋照片。存好後由聊天室回條觸發辨識，結果照原本流程送到聊天室。"""
+        if patient.get("simulated"):
+            raise ApiError("模擬長者不能上傳藥袋照片", 403)
+        photo = request.files.get("photo")
+        if not photo:
+            raise ApiError("請先拍照或選一張照片")
+        data = photo.read(MAX_PHOTO + 1)
+        if len(data) > MAX_PHOTO:
+            raise ApiError("照片太大，請重新拍攝", 413)
+        if data.startswith(b"\xff\xd8\xff"):
+            suffix = ".jpg"
+        elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+            suffix = ".png"
+        else:
+            raise ApiError("只能上傳 JPG 或 PNG 照片")
+        path = svc.save_upload(data, suffix)
+        payload = {"image_path": path, "patient_id": str(patient["patient_id"])}
+        return {"receipt": receipt(line_user_id, "我拍好藥袋了", "photo", "", payload)}
 
     @app.route("/liff/api/elder/reminders", methods=["GET", "POST"], endpoint="liff_elder_reminders")
     @api

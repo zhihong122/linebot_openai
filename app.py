@@ -6524,6 +6524,7 @@ LIFF_SERVICES = SimpleNamespace(
     update_event=update_patient_calendar_event,
     delete_event=delete_patient_calendar_event,
     timeline_url=timeline_url,
+    save_upload=lambda data, suffix: save_liff_upload(data, suffix),
     timeline_hours=health_timeline.LINK_HOURS,
     reminders=lambda line_user_id, patient, change: reminders.liff_settings_with(
         get_db_connection, line_user_id, person=patient, change=change),
@@ -6696,6 +6697,21 @@ def handle_liff_receipt(event, user_id):
         reply_message(
             event.reply_token,
             make_quick_reply_message(found["body"], elder_rag_control_items()),
+        )
+    elif found["kind"] == "photo":
+        path = os.path.realpath(str(payload.get("image_path") or ""))
+        tmp = os.path.realpath(TMP_DIR)
+        patient = get_elder_patient_by_line_user_id(user_id)
+        if (not path.startswith(tmp + os.sep) or not os.path.isfile(path)
+                or str(patient["patient_id"]) != str(payload.get("patient_id"))):
+            reply_text(event.reply_token, "這張照片已經過期，請從主選單「拍藥袋」重新拍攝。")
+            return True
+        scan_id = create_elder_scan(patient, event.message.id, path)
+        clear_operation_state(user_id)
+        start_medication_scan_reply(
+            event, scan_id, path,
+            "藥袋辨識完成，家屬可在「藥袋紀錄」中查看。\n\n",
+            received_at=time.perf_counter(),
         )
     elif found["kind"] == "capture":
         set_operation_state(
@@ -6980,6 +6996,39 @@ def handle_text_message(event):
     MessageEvent,
     message=ImageMessageContent,
 )
+def create_elder_scan(patient, message_id, image_path):
+    """長者上傳的藥袋照片：建立辨識紀錄並回傳 scan id。"""
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            INSERT INTO ai_medication_scans (
+                patient_id,uploaded_by,line_message_id,image_path,processing_status,created_at
+            ) VALUES (%s,%s,%s,%s,'uploaded',CURRENT_TIMESTAMP)
+            RETURNING id
+            """,
+            (patient["patient_id"], patient["user_id"], message_id, image_path),
+        )
+        scan_id = cursor.fetchone()[0]
+        connection.commit()
+        return scan_id
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def save_liff_upload(data, suffix):
+    """LIFF 上傳的藥袋照片先存在暫存資料夾，等聊天室回條觸發辨識。"""
+    os.makedirs(TMP_DIR, exist_ok=True)
+    path = os.path.join(TMP_DIR, f"liff_{uuid.uuid4().hex}{suffix}")
+    with open(path, "wb") as image_file:
+        image_file.write(data)
+    return path
+
+
 def handle_image_message(event):
     received_at = time.perf_counter()
     user_id = get_user_id(event)
@@ -7015,37 +7064,7 @@ def handle_image_message(event):
         state = get_operation_state(user_id) if user_id else None
         if state and state.get("step") == "waiting_elder_prescription_image":
             patient = get_elder_patient_by_line_user_id(user_id)
-            connection = get_db_connection()
-            try:
-                cursor = connection.cursor()
-                cursor.execute(
-                    """
-                    INSERT INTO ai_medication_scans (
-                        patient_id,
-                        uploaded_by,
-                        line_message_id,
-                        image_path,
-                        processing_status,
-                        created_at
-                    )
-                    VALUES (%s,%s,%s,%s,'uploaded',CURRENT_TIMESTAMP)
-                    RETURNING id
-                    """,
-                    (
-                        patient["patient_id"],
-                        patient["user_id"],
-                        event.message.id,
-                        image_path,
-                    ),
-                )
-                scan_id = cursor.fetchone()[0]
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
-            finally:
-                connection.close()
-
+            scan_id = create_elder_scan(patient, event.message.id, image_path)
             clear_operation_state(user_id)
             start_medication_scan_reply(
                 event, scan_id, image_path,

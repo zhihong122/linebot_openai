@@ -1,5 +1,5 @@
 /* 安心藥管家：長者端 LIFF 頁面
- * 頁面：/liff/today（今日用藥：現在要吃的藥＋我吃了）、/liff/mine（我的藥物，含問藥；/liff/ask 同頁）、
+ * 頁面：/liff/today（今日用藥：現在要吃的藥＋我吃了）、/liff/capture（拍藥袋）、/liff/mine（我的藥物，含問藥；/liff/ask 同頁）、
  *       /liff/sick（不舒服回報）、/liff/calendar（行事曆）
  * 每頁用主選單同一張圖示；有多個部分時，頂端是編號目錄，每個部分有色帶標題列。
  * 所有 API 都帶 ID token，後端驗證後才知道是誰；前端不傳 userId 或 patient_id。
@@ -24,6 +24,7 @@
   const SLOT_ICON = {breakfast: 'rp_0', lunch: 'td_1', dinner: 'td_2', bedtime: 'td_3', other: 'td_4'};
   const PAGE = {
     today: ['今日用藥', 'main_0', '#1f6f8b'],
+    capture: ['拍藥袋', 'mymed_3', '#384eb4'],
     mine: ['我的藥物', 'main_1', '#2a63c4'],
     sick: ['不舒服回報', 'main_3', '#0f7f6e'],
     calendar: ['行事曆', 'main_4', '#1f5fa8'],
@@ -266,6 +267,54 @@
       .catch(e => fail(e.message));
   }
 
+  /* ---------- 拍藥袋：選相機或相簿，在頁面上傳，辨識結果照原本流程送到聊天室 ---------- */
+  async function shrink(file) {
+    // 手機照片常有好幾 MB：縮到長邊 2000px 的 JPEG，上傳較快，也順便處理 HEIC 與旋轉。
+    try {
+      const bmp = await createImageBitmap(file, {imageOrientation: 'from-image'});
+      const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.88));
+      return blob || file;
+    } catch (_) { return file; }
+  }
+  function pageCapture() {
+    let photo = null, url = null, sending = false;
+    const draw = () => {
+      const body = photo
+        ? `<p class="ask">這張可以嗎？藥名、劑量、用法要看得清楚。</p>
+           <div class="pad"><img class="preview" src="${url}" alt="剛選的照片">
+           <div class="two"><button class="sec" id="again">重新選</button><button class="go" id="send" ${sending ? 'disabled' : ''}>${sending ? '上傳中…' : '送出辨識'}</button></div>
+           <p class="note">送出後會回到聊天室，辨識完成會在聊天室告訴你結果。</p></div>`
+        : `<p class="ask">拍藥袋或處方箋，系統會讀出藥名、比對政府的藥品仿單。</p>
+           <div class="tiles"><button class="tile" id="camBtn">${img('mymed_3')}<b>打開相機</b></button>
+             <button class="tile" id="libBtn"><i class="ti ti-photo big-i" aria-hidden="true"></i><b>從相簿選</b></button></div>
+           <div class="pad"><div class="tipbox"><b>拍的時候</b><ul><li>藥名、劑量、用法都要入鏡</li><li>放平、對準，不要反光</li><li>一次拍一個藥袋</li></ul></div></div>`;
+      layout('capture', '', [], body + '<input type="file" id="cam" accept="image/*" capture="environment" hidden><input type="file" id="lib" accept="image/*" hidden>', 'chips');
+      const pick = e => { const f = e.target.files && e.target.files[0]; if (!f) return; photo = f; if (url) URL.revokeObjectURL(url); url = URL.createObjectURL(f); draw(); };
+      $('#cam').onchange = pick; $('#lib').onchange = pick;
+      if ($('#camBtn')) { $('#camBtn').onclick = () => $('#cam').click(); $('#libBtn').onclick = () => $('#lib').click(); }
+      if ($('#again')) $('#again').onclick = () => { photo = null; draw(); };
+      if ($('#send')) $('#send').onclick = send;
+    };
+    const send = async () => {
+      if (!canChat()) { toast('請從 LINE 主選單打開這一頁'); return; }
+      sending = true; draw();
+      try {
+        const form = new FormData();
+        form.append('photo', await shrink(photo), 'photo.jpg');
+        const response = await fetch('/liff/api/elder/capture/upload', {method: 'POST', headers: {Authorization: 'Bearer ' + liff.getIDToken()}, body: form});
+        let data = {}; try { data = await response.json(); } catch (_) { /* 非 JSON */ }
+        if (!response.ok) throw new Error(data.error || '上傳失敗，請再試一次');
+        if (await sendReceipt(data.receipt)) { closePage(); return; }
+        throw new Error('請回到聊天室重新傳送照片');
+      } catch (e) { toast(e.message); sending = false; draw(); }
+    };
+    draw();
+  }
+
   /* ---------- 4 不舒服回報：只有一件事，不分區 ---------- */
   function pageSick() {
     const chosen = new Set();
@@ -408,8 +457,8 @@
     api('GET', 'calendar').then(r => { data = r; draw(); }).catch(e => fail(e.message));
   }
 
-  // 問藥已合併進我的藥物（拍藥袋改由主選單直接在聊天室開相機）；舊的 /ask 網址也開我的藥物。
-  const PAGES = {today: pageToday, ask: pageMine, mine: pageMine, sick: pageSick, calendar: pageCalendar};
+  // 問藥已合併進我的藥物；舊的 /ask 網址也開我的藥物。拍藥袋是 /capture。
+  const PAGES = {today: pageToday, ask: pageMine, capture: pageCapture, mine: pageMine, sick: pageSick, calendar: pageCalendar};
 
   async function start() {
     if (!LIFF_ID || LIFF_ID === '__LIFF_ID__') return fail('LIFF 尚未設定，請聯絡管理員。');

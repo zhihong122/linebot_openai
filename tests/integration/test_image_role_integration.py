@@ -69,7 +69,7 @@ class ImageRoleIntegration(unittest.TestCase):
                     start_medication_scan_reply=start_scan, time=time,
                     app=SimpleNamespace(logger=Mock()), safe_text=lambda text: text,
                 )
-                for name in ('get_elder_patient_by_line_user_id', 'get_selected_caregiver_patient', 'handle_image_message'):
+                for name in ('get_elder_patient_by_line_user_id', 'get_selected_caregiver_patient', 'create_elder_scan', 'handle_image_message'):
                     load_function(name, namespace)
                 event = self.fixture.event()
                 event.message = SimpleNamespace(id='message-' + role)

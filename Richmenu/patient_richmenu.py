@@ -107,14 +107,10 @@ def main_area(x, y, width, page, alias, label):
 
 
 def capture_area(x, y, width, alias):
-    """右上格：有 LIFF 時用 postback 直接進入拍藥袋流程，否則維持原本的子選單。"""
-    if not liff_page_url("today"):
+    """右上格：有 LIFF 時開「拍藥袋」頁（選相機或相簿），否則維持原本的子選單。"""
+    if not liff_page_url("capture"):
         return main_area(x, y, width, None, alias, "我已服藥")
-    return {
-        "bounds": {"x": x, "y": y, "width": width, "height": 843},
-        "action": {"type": "postback", "label": "拍藥袋",
-                   "data": "action=elder_medicine_capture", "displayText": "拍藥袋"},
-    }
+    return main_area(x, y, width, "capture", alias, "拍藥袋")
 
 
 MENU_DEFINITIONS = {
@@ -127,7 +123,7 @@ MENU_DEFINITIONS = {
             "areas": [
                 main_area(0, 0, 833, "today", "elder_today_medication", "今日用藥"),
                 main_area(834, 0, 833, "mine", "elder_my_medication", "我的藥物"),
-                # 有 LIFF 時右上改成「拍藥袋」：直接在聊天室打開相機，不開網頁；
+                # 有 LIFF 時右上改成「拍藥袋」頁：選相機或相簿，照片在頁面上傳；
                 # 「我已服藥」併進今日用藥，「問藥」併進我的藥物。
                 capture_area(1663, 0, 837, "elder_medication_report"),
                 main_area(0, 843, 833, "sick", "elder_discomfort", "不舒服回報"),
