@@ -262,7 +262,9 @@ def register_liff(app, svc):
 
     # ---------- 頁面 ----------
 
-    @app.route("/liff", methods=["GET"])
+    # LIFF 的 Endpoint URL 是 /liff/（結尾有斜線）。LINE 先開
+    # /liff/?liff.state=%2Ftoday，liff.init() 再轉到 /liff/today。
+    @app.route("/liff", methods=["GET"], strict_slashes=False)
     @app.route("/liff/<page>", methods=["GET"])
     def liff_page(page="today"):
         if page not in PAGES:
