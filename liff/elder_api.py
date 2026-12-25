@@ -280,7 +280,7 @@ def register_liff(app, svc):
 
     @app.route("/liff/static/<path:name>", methods=["GET"])
     def liff_static(name):
-        allowed = name in {"app.js", "app.css"} or (
+        allowed = name in {"app.js", "i18n.js", "app.css"} or (
             name.startswith("icons/") and name.count("/") == 1
             and name.endswith(".jpg") and name[6:-4].replace("_", "").isalnum()
         )

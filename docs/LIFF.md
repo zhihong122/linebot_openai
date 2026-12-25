@@ -18,8 +18,17 @@
 - `liff/elder_api.py`：頁面路由 `/liff/<page>`，以及 API `/liff/api/elder/*`。商業邏輯沿用 `app.py` 的既有函式，透過 `LIFF_SERVICES` 注入。
 - `liff/auth.py`：驗證 ID token。後端只認 LINE 驗證過的 `sub`，不接受前端傳來的 userId 或 patient_id。
 - `liff/receipts.py`：聊天室回條。API 完成操作時存一張回條，頁面用 `liff.sendMessages` 以使用者身分送出觸發文字，webhook 用 reply 回傳和原本格式相同的紀錄。用 reply 不計入推播額度。回條只能用一次，10 分鐘後失效，也只在私人聊天室處理。
-- `liff/web/`：前端（`index.html`、`app.js`、`app.css`），不需要建置。
+- `liff/web/`：前端（`index.html`、`app.js`、`i18n.js`、`app.css`），不需要建置。
 - `Richmenu/publish_elder_liff.py`：只重新發佈長者主選單。
+
+## 多語言
+
+- 支援中文、英文、印尼文、越南文。菲律賓文和其他外語顯示英文。
+- 語言順序：使用者在右上角選過的 → `liff.getAppLanguage()`（LINE App 語言）→ 瀏覽器語言。選擇存在該手機的 localStorage。
+- 翻譯都在 `liff/web/i18n.js`，key 是中文原文。頁面新增中文字串時用 `t('…')` 並補翻譯，`tests/liff/test_i18n.py` 會抓漏。
+- 藥名、用法、行程名稱維持原文。只有「數字＋單位」和固定的飯前飯後會在原文旁附翻譯。
+- 送回後端的症狀、停用原因，以及聊天室紀錄維持中文。
+- 翻譯是機器初稿，尚未經母語者校對；停藥、緊急狀況、提醒相關字句要優先校對。
 
 ## 上線步驟
 

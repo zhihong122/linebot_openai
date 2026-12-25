@@ -240,3 +240,19 @@ main{max-width:560px;margin:0 auto;padding-bottom:calc(32px + env(safe-area-inse
 .preview{width:100%;max-height:52vh;object-fit:contain;border-radius:14px;background:#111}
 .tipbox{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:16px}
 .tipbox ul{margin:6px 0 0;padding-left:20px}
+
+/* 語言選單與外文版面（外文字串較長） */
+.lang{display:flex;align-items:center;gap:4px;margin-left:auto;flex:none;color:var(--mut)}
+.lang i{font-size:20px}
+.lang select{font:inherit;font-size:15px;max-width:104px;min-height:40px;border:1.5px solid #c8ccd1;border-radius:10px;background:#fff;color:var(--ink);padding:4px 6px}
+.lang select:focus-visible{outline:3px solid #4a90e2;outline-offset:2px}
+.langbar{display:flex;padding:6px 10px;background:#fff}
+.langbar .lang select{max-width:none}
+html:not([lang^="zh"]) body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans TC","PingFang TC",sans-serif}
+html:not([lang^="zh"]) .top b{font-size:19px}
+html:not([lang^="zh"]) .nav button.wide,html:not([lang^="zh"]) .nav.big button{font-size:15px}
+html:not([lang^="zh"]) .sr{grid-template-columns:minmax(96px,auto) 1fr auto}
+html:not([lang^="zh"]) .qd button{font-size:13px;padding:2px}
+html:not([lang^="zh"]) .dl li span{white-space:normal;max-width:50%}
+html:not([lang^="zh"]) .eat{font-size:23px}
+html:not([lang^="zh"]) .remind b{font-size:19px;max-width:35%}
