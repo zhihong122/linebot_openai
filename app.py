@@ -20,9 +20,10 @@ from Health_Adapter.Apple_Health_Adapter.apple_health import register_apple_heal
 from Health_Adapter import health_store
 from Health_Adapter import timeline as health_timeline
 from liff import receipts as liff_receipts
+from liff.care_api import care_language, care_url, register_care
 from liff.elder_api import register_liff
 from openai import OpenAI
-from medications import reminders
+from medications import care_log, reminders
 from medications.medication_analyzer import analyze_medication_image
 from medications.medication_rag import enrich_medication_result
 from medications import medication_pick
@@ -42,6 +43,8 @@ from linebot.v3.messaging import (
     MessagingApi,
     MessagingApiBlob,
     ReplyMessageRequest,
+    FlexContainer,
+    FlexMessage,
     TextMessage,
     QuickReply,
     QuickReplyItem,
@@ -325,6 +328,13 @@ def init_database():
         except Exception:
             cursor.execute("ROLLBACK TO SAVEPOINT liff_migration")
             app.logger.error("LIFF receipt migration failed; LIFF chat records disabled until fixed")
+        cursor.execute("SAVEPOINT care_migration")
+        try:
+            care_log.migrate(cursor)
+            cursor.execute("RELEASE SAVEPOINT care_migration")
+        except Exception:
+            cursor.execute("ROLLBACK TO SAVEPOINT care_migration")
+            app.logger.error("Care log migration failed; caregiver change log disabled until fixed")
         cursor.execute("SAVEPOINT health_migration")
         try:
             health_store.migrate(cursor)
@@ -1608,7 +1618,8 @@ def ensure_today_scheduled_log(patient_id, medication):
         connection.close()
 
 
-def mark_elder_meal_taken(patient, meal_slot, reported_by):
+def mark_elder_meal_taken(patient, meal_slot, reported_by, *, by_caregiver=False):
+    """登記整個時段已服藥。長者和看護共用同一筆紀錄；先登記的人和時間不會被後按的人蓋掉。"""
     medications = list_elder_today_medications(
         patient["patient_id"],
         meal_slot=meal_slot,
@@ -1626,6 +1637,10 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
         updated = []
         already_taken = []
         updated_schedule_ids = []
+        # 看護在預定時間 2 小時後才登記，算事後補登，會通知家屬。
+        late = by_caregiver and now - datetime.combine(
+            now.date(), min(item["schedule_time"] for item in medications), tzinfo=TAIPEI_TZ,
+        ) > timedelta(hours=2)
 
         for medication in medications:
             scheduled_local = datetime.combine(
@@ -1633,7 +1648,8 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
                 medication["schedule_time"],
                 tzinfo=TAIPEI_TZ,
             )
-            note = f"長者確認已服用{ELDER_MEAL_LABELS[meal_slot]}"
+            who = "看護" if by_caregiver else "長者"
+            note = f"{who}確認已服用{ELDER_MEAL_LABELS[meal_slot]}"
             cursor.execute(
                 """
                 UPDATE medication_logs
@@ -1641,18 +1657,22 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
                     taken_at=CASE
                         WHEN status::text='taken' THEN taken_at ELSE %s
                     END,
-                    status='taken', reported_by=%s, note=%s,
-                    updated_at=CURRENT_TIMESTAMP
+                    reported_by=CASE
+                        WHEN status::text='taken' THEN reported_by ELSE %s
+                    END,
+                    note=CASE WHEN status::text='taken' THEN note ELSE %s END,
+                    status='taken', updated_at=CURRENT_TIMESTAMP
                 WHERE schedule_id=%s AND patient_id=%s
                   AND scheduled_local_date=%s
-                RETURNING status::text, taken_at
+                RETURNING taken_at=%s
                 """,
                 (
                     medication["medication_id"], scheduled_local, now,
                     reported_by, note, medication["schedule_id"],
-                    patient["patient_id"], now.date(),
+                    patient["patient_id"], now.date(), now,
                 ),
             )
+            # 以更新後的時間判斷是不是這次寫入的：同時按下時，以先寫入的為準。
             result = cursor.fetchone()
             if not result:
                 cursor.execute(
@@ -1665,7 +1685,7 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
                         %s,%s,%s,%s,%s,'taken',%s,%s,
                         CURRENT_TIMESTAMP,CURRENT_TIMESTAMP
                     )
-                    RETURNING status::text, taken_at
+                    RETURNING TRUE
                     """,
                     (
                         medication["schedule_id"], medication["medication_id"],
@@ -1674,14 +1694,22 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by):
                     ),
                 )
                 result = cursor.fetchone()
-            if medication.get("status") == "taken":
+            if not result[0]:
                 already_taken.append(medication["medication_name"])
             else:
                 updated.append(medication["medication_name"])
                 updated_schedule_ids.append(str(medication["schedule_id"]))
 
+        if updated:
+            care_log.add(
+                cursor, patient["patient_id"], reported_by,
+                "dose_late" if late else "dose_given",
+                item=ELDER_MEAL_LABELS[meal_slot], target_id=f"{now.date()}:{meal_slot}",
+                after=f"已服藥 {now.strftime('%H:%M')}",
+            )
         connection.commit()
         return {
+            "late": bool(updated) and late,
             "updated": updated,
             "already_taken": already_taken,
             "updated_schedule_ids": updated_schedule_ids,
@@ -1727,8 +1755,84 @@ def undo_elder_meal_taken(patient, schedule_ids, taken_at):
             ),
         )
         count = cursor.rowcount
+        if count:
+            care_log.add(
+                cursor, patient["patient_id"], patient.get("user_id"), "dose_unset",
+                before=f"已服藥 {taken_at.astimezone(TAIPEI_TZ).strftime('%H:%M')}",
+                after="還沒服藥（按錯，馬上改回）", notified=False,
+            )
         connection.commit()
         return count
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def today_reporters(patient_id):
+    """今天每筆已服藥紀錄是誰的帳號登記的：{schedule_id: (role, name)}。"""
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            SELECT ml.schedule_id::text, lower(r.code), COALESCE(NULLIF(u.display_name,''),'未命名')
+            FROM medication_logs ml JOIN app_users u ON u.id=ml.reported_by JOIN roles r ON r.id=u.role_id
+            WHERE ml.patient_id=%s AND ml.scheduled_local_date=%s AND ml.status::text='taken'
+            """,
+            (patient_id, taipei_now().date()),
+        )
+        return {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
+def unset_meal_taken(patient, meal_slot, actor_user_id):
+    """「其實還沒吃」：今天這個時段改回待服藥，提醒會依原排程繼續，並留下紀錄。"""
+    today = taipei_now().date()
+    ids = [
+        str(item["schedule_id"])
+        for item in list_elder_today_medications(patient["patient_id"], meal_slot=meal_slot)
+    ]
+    reporters = today_reporters(patient["patient_id"])
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        reminders.lock(cursor, patient["patient_id"])
+        cursor.execute(
+            """
+            SELECT schedule_id::text, taken_at FROM medication_logs
+            WHERE patient_id=%s AND schedule_id::text=ANY(%s)
+              AND scheduled_local_date=%s AND status::text='taken'
+            ORDER BY taken_at FOR UPDATE
+            """,
+            (patient["patient_id"], ids, today),
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            raise RuntimeError("這個時段目前沒有已服藥紀錄")
+        cursor.execute(
+            """
+            UPDATE medication_logs
+            SET status='scheduled', taken_at=NULL, reported_by=NULL, note=NULL,
+                updated_at=CURRENT_TIMESTAMP
+            WHERE patient_id=%s AND schedule_id::text=ANY(%s)
+              AND scheduled_local_date=%s AND status::text='taken'
+            """,
+            (patient["patient_id"], [row[0] for row in rows], today),
+        )
+        who = reporters.get(rows[0][0])
+        before = f"已服藥 {rows[0][1].astimezone(TAIPEI_TZ).strftime('%H:%M')}"
+        if who:
+            before += f"（{care_log.account(*who)}）"
+        care_log.add(
+            cursor, patient["patient_id"], actor_user_id, "dose_unset",
+            item=ELDER_MEAL_LABELS[meal_slot], target_id=f"{today}:{meal_slot}",
+            before=before, after="還沒服藥",
+        )
+        connection.commit()
+        return before
     except Exception:
         connection.rollback()
         raise
@@ -2277,6 +2381,111 @@ def notify_elder_family(patient, message):
     return sent, failed
 
 
+def notify_family(patient_id, message, *, group_message=None, exclude_user_id=None):
+    """私訊長者的家屬；有 group_message 時另外送到綁定的家庭群組。不送給看護。"""
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            SELECT DISTINCT fu.line_user_id
+            FROM patients p
+            JOIN family_members em ON em.user_id=p.linked_user_id
+             AND em.member_role='elderly' AND em.is_active=TRUE
+            JOIN family_members fm ON fm.family_id=em.family_id
+             AND fm.member_role='family' AND fm.is_active=TRUE
+            JOIN app_users fu ON fu.id=fm.user_id AND fu.is_active=TRUE
+            WHERE p.id::text=%s AND NULLIF(fu.line_user_id,'') IS NOT NULL
+              AND (%s IS NULL OR fu.id::text<>%s)
+            """,
+            (str(patient_id), *([str(exclude_user_id) if exclude_user_id else None] * 2)),
+        )
+        jobs = [(row[0], message) for row in cursor.fetchall()]
+        if group_message:
+            cursor.execute(
+                """
+                SELECT DISTINCT flg.line_group_id
+                FROM patients p
+                JOIN family_members em ON em.user_id=p.linked_user_id
+                 AND em.member_role='elderly' AND em.is_active=TRUE
+                JOIN family_line_groups flg ON flg.family_id=em.family_id AND flg.is_active=TRUE
+                WHERE p.id::text=%s
+                """,
+                (str(patient_id),),
+            )
+            jobs += [(row[0], group_message) for row in cursor.fetchall()]
+    finally:
+        connection.close()
+    people = 0
+    for target, text in jobs:
+        api_client, messaging_api = get_messaging_api()
+        try:
+            messaging_api.push_message(PushMessageRequest(to=target, messages=[TextMessage(text=safe_text(text))]))
+            people += text is message
+        except Exception:
+            app.logger.error("Family notification failed: %s", type(sys.exc_info()[1]).__name__)
+        finally:
+            api_client.close()
+    return people
+
+
+def patient_display_name(patient_id):
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            SELECT COALESCE(NULLIF(p.full_name,''),NULLIF(u.display_name,''),'長者')
+            FROM patients p LEFT JOIN app_users u ON u.id=p.linked_user_id WHERE p.id::text=%s
+            """,
+            (str(patient_id),),
+        )
+        row = cursor.fetchone()
+        return row[0] if row else "長者"
+    finally:
+        connection.close()
+
+
+def tell_family_change(patient_id, actor_user_id, action, *, item=None, before=None, after=None):
+    """重要修改立即私訊家屬。通知失敗不影響已完成的修改。"""
+    try:
+        connection = get_db_connection()
+        try:
+            cursor = connection.cursor()
+            cursor.execute(
+                "SELECT lower(r.code),COALESCE(NULLIF(u.display_name,''),'未命名') "
+                "FROM app_users u JOIN roles r ON r.id=u.role_id WHERE u.id::text=%s",
+                (str(actor_user_id),),
+            )
+            who = cursor.fetchone()
+        finally:
+            connection.close()
+        lines = [f"【{care_log.ACTIONS[action]}】", f"長者：{patient_display_name(patient_id)}"]
+        for label, value in (("項目", item), ("改前", before), ("改後", after)):
+            if value:
+                lines.append(f"{label}：{value}")
+        lines.append(f"時間：{taipei_now().strftime('%m/%d %H:%M')}")
+        lines.append(f"操作：{care_log.account(*who) if who else '未知帳號'}")
+        link = care_url("family", patient_id)
+        if link:
+            lines.append(f"查看修改紀錄：{link}")
+        return notify_family(patient_id, "\n".join(lines), exclude_user_id=actor_user_id)
+    except Exception:
+        app.logger.error("Family change notice failed: %s", type(sys.exc_info()[1]).__name__)
+        return 0
+
+
+def elder_calendar_locked(patient_id):
+    connection = get_db_connection()
+    try:
+        return not care_log.elder_calendar_allowed(connection.cursor(), patient_id)
+    except Exception:
+        app.logger.error("Calendar permission lookup failed: %s", type(sys.exc_info()[1]).__name__)
+        return False
+    finally:
+        connection.close()
+
+
 def elder_calendar_text(patient):
     events = list_patient_calendar_events(
         patient["patient_id"],
@@ -2369,6 +2578,8 @@ def stop_elder_medication(patient, medication_id, medication_name, reason):
         )
         if cursor.rowcount == 0:
             raise RuntimeError("找不到這筆藥物資料")
+        care_log.add(cursor, patient["patient_id"], patient.get("user_id"), "medication_stop",
+                     item=medication_name, before="使用中", after=f"停用：{reason}", target_id=medication_id)
         connection.commit()
     except Exception:
         connection.rollback()
@@ -2615,6 +2826,14 @@ def handle_elder_extended_postback(event, action, params):
         reply_text(event.reply_token, elder_calendar_text(patient))
         return True
 
+    if action in {
+        "elder_calendar_manage", "elder_calendar_add", "elder_calendar_edit", "elder_calendar_delete",
+        "elder_calendar_select_event", "elder_calendar_save_datetime", "elder_calendar_confirm_delete",
+    } and elder_calendar_locked(patient["patient_id"]):
+        clear_operation_state(line_user_id)
+        reply_text(event.reply_token, "行事曆由看護和家屬安排，您可以查看。需要自己修改時，請家屬開放權限。")
+        return True
+
     if action == "elder_calendar_manage":
         reply_message(
             event.reply_token,
@@ -2743,6 +2962,7 @@ def handle_elder_extended_postback(event, action, params):
             patient["patient_id"],
             "starts_at",
             selected_dt,
+            actor=patient["user_id"],
         )
         clear_operation_state(line_user_id)
         reply_text(event.reply_token, "行程日期時間修改完成。")
@@ -2754,6 +2974,7 @@ def handle_elder_extended_postback(event, action, params):
         delete_patient_calendar_event(
             payload["event_id"],
             patient["patient_id"],
+            actor=patient["user_id"],
         )
         clear_operation_state(line_user_id)
         reply_text(
@@ -2900,7 +3121,22 @@ def caregiver_home_alias(line_user_id):
     )
 
 
+def caregiver_liff_menu_alias(line_user_id):
+    """看護新主選單（按鈕開 LIFF）的 alias，依使用者語言；沒有設定 LIFF 時回傳 None。"""
+    if not care_url("today"):
+        return None
+    user = get_user(line_user_id) or {}
+    return f"cgl_main_{care_language(user.get('language'))}"
+
+
 def link_caregiver_home_menu(line_user_id):
+    alias = caregiver_liff_menu_alias(line_user_id)
+    if alias:
+        try:
+            return link_rich_menu_alias(line_user_id, alias)
+        except RuntimeError:
+            # 新選單還沒用 publish_caregiver_liff 發佈，先沿用舊選單。
+            app.logger.warning("Caregiver LIFF menu is not published; using the previous menu")
     return link_rich_menu_alias(
         line_user_id,
         caregiver_home_alias(line_user_id),
@@ -2925,6 +3161,11 @@ def select_caregiver_patient(line_user_id, slot):
             "Please ask the family account to assign this patient first."
         )
     patient = patients[index]
+    set_selected_caregiver_patient(caregiver["id"], patient["patient_id"])
+    return patient
+
+
+def set_selected_caregiver_patient(caregiver_user_id, patient_id):
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
@@ -2937,7 +3178,7 @@ def select_caregiver_patient(line_user_id, slot):
                 selected_at=CURRENT_TIMESTAMP,
                 updated_at=CURRENT_TIMESTAMP
             """,
-            (caregiver["id"], patient["patient_id"]),
+            (caregiver_user_id, patient_id),
         )
         connection.commit()
     except Exception:
@@ -2945,7 +3186,6 @@ def select_caregiver_patient(line_user_id, slot):
         raise
     finally:
         connection.close()
-    return patient
 
 
 def get_selected_caregiver_patient(line_user_id, required=True):
@@ -3086,26 +3326,281 @@ def caregiver_prescription_text(patient, mode):
             f"Status: {record['status'] or 'unknown'}")
 
 
+CAREGIVER_ISSUES = {
+    # 看護看到的英文、寫進紀錄給家屬看的中文
+    "refuse_service": ("Refused Medicine", "拒絕服藥"),
+    "body_discomfort": ("Feels Unwell", "身體不舒服"),
+    "vomiting": ("Vomiting", "嘔吐"),
+    "missing_medication": ("Medicine Is Missing", "找不到藥"),
+    "other": ("Other Issue", "其他狀況"),
+}
+
+
 def save_caregiver_issue(patient, reported_by, issue_type, description=None):
-    labels = {"refuse_service": "Refuse Service", "body_discomfort": "Body Discomfort",
-              "vomiting": "Vomiting", "missing_medication": "Missing Medication", "other": "Other Issue"}
-    severity = "urgent" if issue_type == "vomiting" else "moderate"
+    """單一異常：存檔、通知家屬與家庭群組，回傳給看護看的名稱。"""
+    save_caregiver_report(patient, reported_by, [issue_type], description)
+    return CAREGIVER_ISSUES.get(issue_type, CAREGIVER_ISSUES["other"])[0]
+
+
+def save_caregiver_report(patient, reported_by, issue_types, description=None, meal_slot=None):
+    """看護異常回報或「無法給藥」。補充說明只私訊家屬，不貼到群組。"""
+    now = taipei_now()
+    description = (description or "").strip()
+    names = [CAREGIVER_ISSUES.get(item, CAREGIVER_ISSUES["other"])[1] for item in issue_types]
+    summary = "、".join(names) or CAREGIVER_ISSUES["other"][1]
+    action = "dose_refused" if meal_slot else "report"
+    slot_name = ELDER_MEAL_LABELS[meal_slot] if meal_slot else None
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
-        cursor.execute(
-            """INSERT INTO abnormal_reports
-               (patient_id,reported_by,report_type,severity,description,occurred_at,is_active)
-               VALUES (%s,%s,%s,%s,%s,%s,TRUE)""",
-            (patient["patient_id"], reported_by, labels.get(issue_type, issue_type),
-             severity, description or labels.get(issue_type, issue_type), taipei_now()),
-        )
+        for item, name in zip(issue_types or ["other"], names or [summary]):
+            cursor.execute(
+                """INSERT INTO abnormal_reports
+                   (patient_id,reported_by,report_type,severity,description,occurred_at,is_active)
+                   VALUES (%s,%s,%s,%s,%s,%s,TRUE)""",
+                (patient["patient_id"], reported_by, name,
+                 "urgent" if item == "vomiting" else "moderate",
+                 "；".join(filter(None, (f"{slot_name}無法給藥" if slot_name else None, description))) or name, now),
+            )
+        care_log.add(cursor, patient["patient_id"], reported_by, action, item=slot_name,
+                     after="：".join(filter(None, (summary, description))),
+                     target_id=f"{now.date()}:{meal_slot}" if meal_slot else None)
+        cursor.execute("SELECT COALESCE(NULLIF(display_name,''),'看護') FROM app_users WHERE id=%s", (reported_by,))
+        row = cursor.fetchone()
+        reporter = row[0] if row else "看護"
         connection.commit()
     except Exception:
         connection.rollback(); raise
     finally:
         connection.close()
-    return labels.get(issue_type, issue_type)
+    lines = [f"【{care_log.ACTIONS[action]}】", f"長者：{patient['patient_name']}"]
+    if slot_name:
+        lines.append(f"時段：{slot_name}")
+    lines.append(f"{'原因' if slot_name else '狀況'}：{summary}")
+    tail = [f"時間：{now.strftime('%m/%d %H:%M')}", f"回報人：{reporter}"]
+    link = care_url("family", patient["patient_id"])
+    private = lines + ([f"補充：{description}"] if description else []) + tail
+    if link:
+        private.append(f"查看詳情：{link}")
+    try:
+        sent = notify_family(patient["patient_id"], "\n".join(private), group_message="\n".join(lines + tail))
+    except Exception:
+        app.logger.error("Caregiver report notice failed: %s", type(sys.exc_info()[1]).__name__)
+        sent = 0
+    return {"at": now, "sent": sent, "summary": summary}
+
+
+def dialable_phone(value):
+    """撥號按鈕只給一般電話（8 碼以上）。119、110、112 這類短號一律不產生按鈕，避免測試時誤撥。"""
+    number = re.sub(r"[^0-9+]", "", str(value or ""))
+    return number if len(number.lstrip("+")) >= 8 else None
+
+
+def care_people(line_user_id):
+    """這個 LINE 帳號的角色，以及可以查看或照顧的長者。"""
+    user = get_app_user_by_line_id(line_user_id)
+    if not user:
+        raise RuntimeError("找不到使用者資料，請先加入 Bot 並設定身份")
+    role = (user["role"] or "").lower()
+    if role == "caregiver":
+        return user, "caregiver", list_caregiver_patients(line_user_id)
+    if role in {"elderly", "elder", "patient"}:
+        return user, "elderly", [get_elder_patient_by_line_user_id(line_user_id)]
+    if role != "family":
+        raise RuntimeError("這個身份不能使用照護頁面")
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            SELECT DISTINCT p.id, COALESCE(NULLIF(p.full_name,''),NULLIF(e.display_name,''),'長者'),
+                   p.linked_user_id, e.line_user_id
+            FROM family_members me
+            JOIN family_members em ON em.family_id=me.family_id
+             AND em.member_role='elderly' AND em.is_active=TRUE
+            JOIN app_users e ON e.id=em.user_id AND e.is_active=TRUE
+            JOIN patients p ON p.linked_user_id=e.id AND p.is_active=TRUE
+            WHERE me.user_id=%s AND me.member_role='family' AND me.is_active=TRUE
+            ORDER BY 2
+            """,
+            (user["id"],),
+        )
+        return user, "family", [
+            {"patient_id": r[0], "patient_name": r[1], "user_id": r[2], "line_user_id": r[3]}
+            for r in cursor.fetchall()
+        ]
+    finally:
+        connection.close()
+
+
+def group_patient_ids(group_id):
+    """這個 LINE 群組綁定的家庭裡，有哪些長者。"""
+    if not group_id:
+        return set()
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            SELECT p.id::text FROM family_line_groups g
+            JOIN family_members em ON em.family_id=g.family_id
+             AND em.member_role='elderly' AND em.is_active=TRUE
+            JOIN patients p ON p.linked_user_id=em.user_id AND p.is_active=TRUE
+            WHERE g.line_group_id=%s AND g.is_active=TRUE
+            """,
+            (group_id,),
+        )
+        return {row[0] for row in cursor.fetchall()}
+    finally:
+        connection.close()
+
+
+def group_care_patients(event, line_user_id):
+    """在群組裡：綁定的長者，而且這個人有權限的，才會出現。"""
+    if not care_url("today"):
+        return []
+    allowed = group_patient_ids(getattr(event.source, "group_id", None))
+    if not allowed:
+        return []
+    try:
+        _, _, patients = care_people(line_user_id)
+    except RuntimeError:
+        return []
+    return [item for item in patients if str(item["patient_id"]) in allowed]
+
+
+def _flex_button(label, action, style="secondary", color=None):
+    button = {"type": "button", "style": style, "height": "sm", "action": {"label": label[:20], **action}}
+    if color:
+        button["color"] = color
+    return button
+
+
+def _flex_bubble(title, color, body, buttons):
+    return {
+        "type": "bubble",
+        "header": {"type": "box", "layout": "vertical", "backgroundColor": color, "paddingAll": "14px",
+                   "contents": [{"type": "text", "text": title[:80], "color": "#FFFFFF", "weight": "bold", "wrap": True}]},
+        **({"body": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": body}} if body else {}),
+        "footer": {"type": "box", "layout": "vertical", "spacing": "sm", "contents": buttons},
+    }
+
+
+def group_care_card(patients):
+    """群組選單卡片。按鈕開 LIFF，每個人看到自己身份的頁面。"""
+    bubbles = []
+    for patient in patients[:5]:
+        pid = patient["patient_id"]
+        def tile(zh, en, action, color="#222222", background="#F6F7F9"):
+            return {"type": "box", "layout": "vertical", "backgroundColor": background, "cornerRadius": "10px",
+                    "paddingAll": "14px", "action": action,
+                    "contents": [
+                        {"type": "text", "text": zh, "weight": "bold", "size": "lg", "align": "center", "color": color},
+                        {"type": "text", "text": en, "size": "xs", "align": "center", "color": "#555555"}]}
+        def page(zh, name):
+            return {"type": "uri", "label": zh, "uri": care_url(name, pid)}
+        rows = [
+            [tile("今日用藥", "Today", page("今日用藥", "today")),
+             tile("行事曆", "Calendar", page("行事曆", "calendar"))],
+            [tile("異常回報", "Report", page("異常回報", "report")),
+             tile("SOS", "Emergency", {"type": "postback", "label": "SOS", "data": f"action=care_sos&p={pid}"},
+                  "#B01C35", "#FDEEEE")],
+        ]
+        bubbles.append(_flex_bubble(
+            f"{patient['patient_name']}的照護選單", "#5B4694",
+            [{"type": "box", "layout": "horizontal", "spacing": "sm", "contents": row} for row in rows],
+            [{"type": "text", "text": "拍藥袋、問藥請到私人聊天室", "size": "sm", "align": "center", "color": "#555555"}],
+        ))
+    contents = bubbles[0] if len(bubbles) == 1 else {"type": "carousel", "contents": bubbles}
+    return FlexMessage(alt_text="照護選單", contents=FlexContainer.from_dict(contents))
+
+
+def care_sos_card(patient, contacts):
+    """SOS 先選要做什麼，不會一碰就送出。撥號只有家屬設定的聯絡人。"""
+    pid = patient["patient_id"]
+    buttons = [_flex_button("通知全部家屬", {
+        "type": "postback", "data": f"action=care_sos_all&p={pid}", "displayText": "SOS 通知全部家屬",
+    }, "primary", "#B01C35")]
+    for contact in contacts[:2]:
+        phone = dialable_phone(contact.get("phone"))
+        if phone:
+            buttons.append(_flex_button(f"撥打 {contact['name']}", {"type": "uri", "uri": f"tel:{phone}"}))
+    return FlexMessage(alt_text=f"SOS：{patient['patient_name']}", contents=FlexContainer.from_dict(_flex_bubble(
+        f"SOS：{patient['patient_name']}", "#B01C35",
+        [{"type": "text", "text": "要做什麼？ What do you need?", "weight": "bold", "wrap": True}], buttons)))
+
+
+def care_call_card(text, contacts):
+    """SOS 送出後的結果；聯絡人有電話才附撥號按鈕。"""
+    buttons = [
+        _flex_button(f"Call {contact['name']}", {"type": "uri", "uri": f"tel:{dialable_phone(contact['phone'])}"})
+        for contact in contacts if dialable_phone(contact.get("phone"))
+    ][:2]
+    if not buttons:
+        return TextMessage(text=safe_text(text))
+    return FlexMessage(alt_text=safe_text(text, 390), contents=FlexContainer.from_dict(_flex_bubble(
+        "SOS", "#B01C35", [{"type": "text", "text": text, "wrap": True}], buttons)))
+
+
+def send_care_sos(patient, actor, contact=None):
+    """送出 SOS。contact 為 None 時通知全部。回傳 (成功, 失敗)。"""
+    now = taipei_now()
+    message = (
+        "【緊急 SOS】\n"
+        f"長者：{patient['patient_name']}\n"
+        f"發送人：{actor.get('display_name') or '未命名'}\n"
+        f"時間：{now.strftime('%m/%d %H:%M')}\n"
+        "請儘快確認長者狀況。"
+    )
+    if contact is None:
+        sent, failed = notify_elder_family(patient, message)
+    else:
+        sent = failed = 0
+        if contact.get("line_user_id"):
+            api_client, messaging_api = get_messaging_api()
+            try:
+                messaging_api.push_message(PushMessageRequest(
+                    to=contact["line_user_id"], messages=[TextMessage(text=safe_text(message))]))
+                sent = 1
+            except Exception:
+                failed = 1
+                app.logger.error("SOS contact push failed: %s", type(sys.exc_info()[1]).__name__)
+            finally:
+                api_client.close()
+    try:
+        connection = get_db_connection()
+        try:
+            cursor = connection.cursor()
+            care_log.add(cursor, patient["patient_id"], actor.get("id"), "sos",
+                         after=f"通知{contact['name'] if contact else '全部家屬'}：成功 {sent}，失敗 {failed}",
+                         notified=sent > 0)
+            connection.commit()
+        finally:
+            connection.close()
+    except Exception:
+        app.logger.error("SOS log failed: %s", type(sys.exc_info()[1]).__name__)
+    return sent, failed
+
+
+def handle_care_sos(event, action, params):
+    """群組卡片的 SOS。只接受這個群組綁定、而且本人有權限的長者。"""
+    line_user_id = get_user_id(event)
+    wanted = params.get("p", [None])[0]
+    if getattr(event.source, "type", None) == "group":
+        patients = group_care_patients(event, line_user_id)
+    else:
+        _, _, patients = care_people(line_user_id)
+    patient = next((item for item in patients if str(item["patient_id"]) == str(wanted)), None)
+    if not patient:
+        reply_text(event.reply_token, "您沒有這位長者的權限，或群組尚未綁定家庭。")
+        return True
+    contacts = list_elder_contacts(patient["patient_id"])
+    if action == "care_sos":
+        reply_message(event.reply_token, care_sos_card(patient, contacts))
+        return True
+    sent, failed = send_care_sos(patient, get_app_user_by_line_id(line_user_id) or {})
+    reply_text(event.reply_token, f"已為{patient['patient_name']}送出 SOS。\n通知成功：{sent}；失敗：{failed}")
+    return True
 
 
 def handle_caregiver_postback(event, action, params):
@@ -3129,6 +3624,20 @@ def handle_caregiver_postback(event, action, params):
             patient = select_caregiver_patient(user_id, 1)
         else:
             reply_text(event.reply_token, "Please select a patient before using Emergency.")
+            return True
+    if not patient and action.startswith("caregiver_sos_"):
+        # SOS 不能因為還沒選患者就停住：只有一位時直接用，多位時立刻讓看護點名字。
+        patients = list_caregiver_patients(user_id)
+        wanted = params.get("p", [None])[0]
+        patient = next((item for item in patients if str(item["patient_id"]) == str(wanted)), None)
+        if len(patients) == 1:
+            patient = patients[0]
+        if not patient and patients:
+            contact = params.get("contact", ["1"])[0]
+            reply_message(event.reply_token, make_quick_reply_message("SOS: who needs help?", [
+                postback_item(item["patient_name"], f"action={action}&contact={contact}&p={item['patient_id']}")
+                for item in patients[:13]
+            ]))
             return True
     if not patient:
         reply_text(event.reply_token, "Please select a patient first.")
@@ -3182,30 +3691,15 @@ def handle_caregiver_postback(event, action, params):
             reply_text(event.reply_token, f"Emergency Contact {number} has not been set by the family.")
         else:
             contact = contacts[number - 1]
-            message = (f"EMERGENCY: {patient['patient_name']} needs assistance.\n"
-                       f"Reported by caregiver at {taipei_now().strftime('%Y-%m-%d %H:%M')}.")
-            sent = failed = 0
-            if contact.get("line_user_id"):
-                api_client, messaging_api = get_messaging_api()
-                try:
-                    messaging_api.push_message(
-                        PushMessageRequest(
-                            to=contact["line_user_id"],
-                            messages=[TextMessage(text=safe_text(message))],
-                        )
-                    )
-                    sent = 1
-                except Exception:
-                    failed = 1
-                    app.logger.error(traceback.format_exc())
-                finally:
-                    api_client.close()
-            reply_text(event.reply_token, f"Contact {number}: {contact['name']} ({contact['relationship']})\nPhone: {contact.get('phone') or 'Not set'}\nNotification sent: {sent}; failed: {failed}")
+            sent, failed = send_care_sos(patient, caregiver, contact)
+            reply_message(event.reply_token, care_call_card(
+                f"SOS for {patient['patient_name']}\nTo: {contact['name']} ({contact['relationship']})\n"
+                f"LINE alert: {'sent' if sent else 'NOT sent'}", [contact]))
     elif action == "caregiver_sos_notify_all":
-        message = (f"EMERGENCY: {patient['patient_name']} needs immediate assistance.\n"
-                   f"Caregiver notification time: {taipei_now().strftime('%Y-%m-%d %H:%M')}.")
-        sent, failed = notify_elder_family(patient, message)
-        reply_text(event.reply_token, f"Emergency notification complete.\nSent: {sent}; failed: {failed}")
+        sent, failed = send_care_sos(patient, caregiver)
+        reply_message(event.reply_token, care_call_card(
+            f"SOS for {patient['patient_name']}\nTo: whole family\nSent: {sent}; failed: {failed}",
+            list_elder_contacts(patient["patient_id"])))
     return True
 
 
@@ -3683,7 +4177,8 @@ def handle_family_text_input(event, user_text, user_id):
     if state["step"] == "waiting_calendar_edit_title":
         payload = state.get("payload", {})
         update_patient_calendar_event(
-            payload["event_id"],payload["patient_id"],"title",user_text[:255])
+            payload["event_id"],payload["patient_id"],"title",user_text[:255],
+            actor=(get_app_user_by_line_id(user_id) or {}).get("id"))
         clear_operation_state(user_id)
         reply_text(event.reply_token,f"行程名稱已修改為：{user_text[:255]}")
         return True
@@ -3692,7 +4187,8 @@ def handle_family_text_input(event, user_text, user_id):
         payload = state.get("payload", {})
         new_location = None if user_text in {"未填寫","無","沒有"} else user_text[:500]
         update_patient_calendar_event(
-            payload["event_id"],payload["patient_id"],"location",new_location)
+            payload["event_id"],payload["patient_id"],"location",new_location,
+            actor=(get_app_user_by_line_id(user_id) or {}).get("id"))
         clear_operation_state(user_id)
         reply_text(event.reply_token,f"行程地點已修改為：{new_location or '未填寫'}")
         return True
@@ -4689,6 +5185,8 @@ def create_patient_calendar_event(patient_id,title,description,location,starts_a
              starts_at + timedelta(hours=1),event_type,created_by),
         )
         event_id = cursor.fetchone()[0]
+        care_log.add(cursor, patient_id, created_by, "calendar_add",
+                     target_id=event_id, after=calendar_log_text(title, starts_at, location))
         connection.commit()
         return event_id
     except Exception:
@@ -4698,7 +5196,13 @@ def create_patient_calendar_event(patient_id,title,description,location,starts_a
         connection.close()
 
 
-def update_patient_calendar_event(event_id,patient_id,field,value):
+def calendar_log_text(title, starts_at, location):
+    when = starts_at if starts_at.tzinfo is None else starts_at.astimezone(TAIPEI_TZ)
+    parts = [title or "未命名行程", when.strftime("%Y-%m-%d %H:%M")]
+    return "，".join(parts + ([location] if location else []))
+
+
+def update_patient_calendar_event(event_id,patient_id,field,value,actor=None):
     allowed = {"title":"title","location":"location","starts_at":"starts_at"}
     column = allowed.get(field)
     if not column:
@@ -4706,6 +5210,14 @@ def update_patient_calendar_event(event_id,patient_id,field,value):
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
+        cursor.execute(
+            """
+            SELECT title,starts_at,location FROM calendar_events
+            WHERE id=%s AND patient_id=%s AND COALESCE(is_active,TRUE)=TRUE FOR UPDATE
+            """,
+            (event_id,patient_id),
+        )
+        old = cursor.fetchone()
         if field == "starts_at":
             cursor.execute(
                 """
@@ -4725,17 +5237,25 @@ def update_patient_calendar_event(event_id,patient_id,field,value):
                 """,
                 (value,event_id,patient_id),
             )
-        if cursor.rowcount == 0:
+        if cursor.rowcount == 0 or not old:
             raise RuntimeError("找不到要修改的行程")
+        new = dict(zip(("title","starts_at","location"), old))
+        new[field] = value
+        action = "calendar_move" if field == "starts_at" else "calendar_edit"
+        before = calendar_log_text(*old)
+        after = calendar_log_text(new["title"], new["starts_at"], new["location"])
+        care_log.add(cursor, patient_id, actor, action, target_id=event_id, before=before, after=after)
         connection.commit()
     except Exception:
         connection.rollback()
         raise
     finally:
         connection.close()
+    if field == "starts_at":
+        tell_family_change(patient_id, actor, action, before=before, after=after)
 
 
-def delete_patient_calendar_event(event_id,patient_id):
+def delete_patient_calendar_event(event_id,patient_id,actor=None):
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
@@ -4744,15 +5264,57 @@ def delete_patient_calendar_event(event_id,patient_id):
             UPDATE calendar_events
             SET is_active=FALSE, updated_at=CURRENT_TIMESTAMP
             WHERE id=%s AND patient_id=%s AND COALESCE(is_active,TRUE)=TRUE
+            RETURNING title,starts_at,location
             """,
             (event_id,patient_id),
         )
-        if cursor.rowcount == 0:
+        old = cursor.fetchone()
+        if not old:
             raise RuntimeError("找不到要刪除的行程")
+        before = calendar_log_text(*old)
+        care_log.add(cursor, patient_id, actor, "calendar_delete",
+                     target_id=event_id, before=before, after="已刪除")
         connection.commit()
     except Exception:
         connection.rollback()
         raise
+    finally:
+        connection.close()
+    tell_family_change(patient_id, actor, "calendar_delete", before=before)
+
+
+def restore_patient_calendar_event(event_id, patient_id, actor):
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            UPDATE calendar_events SET is_active=TRUE, updated_at=CURRENT_TIMESTAMP
+            WHERE id::text=%s AND patient_id::text=%s AND is_active=FALSE
+            RETURNING title,starts_at,location
+            """,
+            (str(event_id), str(patient_id)),
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise RuntimeError("這個行程已經復原，或找不到了")
+        care_log.add(cursor, patient_id, actor, "calendar_restore",
+                     target_id=event_id, before="已刪除", after=calendar_log_text(*row))
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+def deleted_calendar_event_ids(patient_id):
+    connection = get_db_connection()
+    try:
+        cursor = connection.cursor()
+        cursor.execute("SELECT id::text FROM calendar_events WHERE patient_id::text=%s AND is_active=FALSE",
+                       (str(patient_id),))
+        return {row[0] for row in cursor.fetchall()}
     finally:
         connection.close()
 
@@ -5122,7 +5684,7 @@ def handle_family_calendar_postback(event,action,params):
             if not payload.get("event_id") or not payload.get("patient_id"):
                 raise RuntimeError("修改行程資料已逾時")
             update_patient_calendar_event(
-                payload["event_id"],payload["patient_id"],"starts_at",selected_dt)
+                payload["event_id"],payload["patient_id"],"starts_at",selected_dt,actor=admin_id)
             clear_operation_state(user_id)
             reply_text(event.reply_token,
                 f"行程日期時間修改完成！\n行程：{payload['event_title']}\n"
@@ -5135,7 +5697,7 @@ def handle_family_calendar_postback(event,action,params):
         payload = state.get("payload",{}) if state else {}
         if not payload.get("event_id") or not payload.get("patient_id"):
             raise RuntimeError("刪除資料已逾時")
-        delete_patient_calendar_event(payload["event_id"],payload["patient_id"])
+        delete_patient_calendar_event(payload["event_id"],payload["patient_id"],actor=admin_id)
         clear_operation_state(user_id)
         reply_text(event.reply_token,
             f"已刪除行程：{payload.get('event_title') or '未命名行程'}")
@@ -6499,7 +7061,7 @@ health_timeline.register_timeline(
 
 LIFF_SERVICES = SimpleNamespace(
     tz=TAIPEI_TZ,
-    now=taipei_now,
+    now=lambda: taipei_now(),
     db=get_db_connection,
     get_patient=get_elder_patient_by_line_user_id,
     today_meds=lambda patient_id: list_elder_today_medications(patient_id),
@@ -6523,6 +7085,8 @@ LIFF_SERVICES = SimpleNamespace(
     create_event=create_patient_calendar_event,
     update_event=update_patient_calendar_event,
     delete_event=delete_patient_calendar_event,
+    calendar_locked=elder_calendar_locked,
+    reporters=today_reporters,
     timeline_url=timeline_url,
     save_upload=lambda data, suffix: save_liff_upload(data, suffix),
     timeline_hours=health_timeline.LINK_HOURS,
@@ -6530,6 +7094,21 @@ LIFF_SERVICES = SimpleNamespace(
         get_db_connection, line_user_id, person=patient, change=change),
 )
 register_liff(app, LIFF_SERVICES)
+register_care(app, SimpleNamespace(
+    **vars(LIFF_SERVICES),
+    people=care_people,
+    select=set_selected_caregiver_patient,
+    selected=lambda line_user_id: get_selected_caregiver_patient(line_user_id, required=False),
+    unset_taken=unset_meal_taken,
+    tell=tell_family_change,
+    report=save_caregiver_report,
+    contacts=list_elder_contacts,
+    phone=dialable_phone,
+    restore_event=restore_patient_calendar_event,
+    normalize_slot=normalize_meal_slot,
+    slot_label=lambda slot: ELDER_MEAL_LABELS[slot],
+    deleted_events=deleted_calendar_event_ids,
+))
 
 
 @app.route("/", methods=["GET"])
@@ -6701,15 +7280,25 @@ def handle_liff_receipt(event, user_id):
     elif found["kind"] == "photo":
         path = os.path.realpath(str(payload.get("image_path") or ""))
         tmp = os.path.realpath(TMP_DIR)
-        patient = get_elder_patient_by_line_user_id(user_id)
+        by_caregiver = payload.get("role") == "caregiver"
+        if by_caregiver:
+            patient = next((item for item in list_caregiver_patients(user_id)
+                            if str(item["patient_id"]) == str(payload.get("patient_id"))), {"patient_id": None})
+        else:
+            patient = get_elder_patient_by_line_user_id(user_id)
         if (not path.startswith(tmp + os.sep) or not os.path.isfile(path)
                 or str(patient["patient_id"]) != str(payload.get("patient_id"))):
             reply_text(event.reply_token, "這張照片已經過期，請從主選單「拍藥袋」重新拍攝。")
             return True
-        scan_id = create_elder_scan(patient, event.message.id, path)
+        if by_caregiver:
+            caregiver = _caregiver_user(user_id)
+            scan_id = create_elder_scan({**patient, "user_id": caregiver["id"]}, event.message.id, path)
+        else:
+            scan_id = create_elder_scan(patient, event.message.id, path)
         clear_operation_state(user_id)
         start_medication_scan_reply(
             event, scan_id, path,
+            f"{patient['patient_name']}\n\n" if by_caregiver else
             "藥袋辨識完成，家屬可在「藥袋紀錄」中查看。\n\n",
             received_at=time.perf_counter(),
         )
@@ -6791,6 +7380,11 @@ def handle_text_message(event):
             is_group_conversation = source_type in {"group", "room"}
 
             if is_group_conversation:
+                patients = group_care_patients(event, user_id)
+                if patients:
+                    reply_message(event.reply_token, group_care_card(patients))
+                    return
+                # 群組還沒綁定家庭，或 LIFF 尚未設定：沿用原本的按鈕選單。
                 # Rich Menu 不會顯示在群組底部；群組改傳分層 Quick Reply。
                 rich_menu_id = get_role_rich_menu_id(user["role"]) or "group-flex"
                 open_temporary_rich_menu_session(
@@ -6820,6 +7414,14 @@ def handle_text_message(event):
                     event.reply_token,
                     f"已載入「{role_name}」專用功能選單。",
                 )
+            return
+
+        if user and user_text == "修改紀錄" and user.get("role") == "family":
+            link = care_url("family")
+            if link and is_private_chat(event):
+                reply_text(event.reply_token, f"服藥登記、行事曆和異常回報的紀錄：\n{link}")
+            else:
+                reply_text(event.reply_token, "請在 Bot 私人聊天室查看修改紀錄。" if link else "修改紀錄頁面尚未啟用。")
             return
 
         if user_id and user_text in {
@@ -7156,6 +7758,10 @@ def handle_postback(event):
             return handle_medication_pick(event, params)
 
         if master_roles.handle_postback(event, action, params):
+            return
+
+        if action in {"care_sos", "care_sos_all"}:
+            handle_care_sos(event, action, params)
             return
 
         postback_user_id = get_user_id(event)

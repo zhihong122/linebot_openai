@@ -116,6 +116,7 @@ def medication_kind(medication, form_text=None):
 def today_payload(svc, patient):
     tz = svc.tz
     medications = svc.today_meds(patient["patient_id"])
+    reporters = svc.reporters(patient["patient_id"]) if medications else {}
     groups = {}
     for item in medications:
         groups.setdefault(item["meal_slot"] or "other", []).append(item)
@@ -130,6 +131,9 @@ def today_payload(svc, patient):
             "instructions": item.get("instructions") or "",
             "status": item.get("status") or "scheduled",
             "taken_at": _hhmm(item.get("taken_at"), tz) if item.get("status") == "taken" else None,
+            # 由看護的帳號登記時，讓長者知道不用再吃一次。
+            "by_caregiver": item.get("status") == "taken"
+            and reporters.get(str(item["schedule_id"]), ("",))[0] == "caregiver",
         } for item in items]
         slots.append({
             "slot": slot,
@@ -202,7 +206,8 @@ def calendar_payload(svc, patient):
             "follow_up": item.get("event_type") == "follow_up",
             "days_left": (local.date() - today).days,
         })
-    return {"patient_name": patient["patient_name"], "events": events, "min": svc.now().strftime("%Y-%m-%dT%H:%M")}
+    return {"patient_name": patient["patient_name"], "events": events,
+            "locked": svc.calendar_locked(patient["patient_id"]), "min": svc.now().strftime("%Y-%m-%dT%H:%M")}
 
 
 def register_liff(app, svc):
@@ -451,6 +456,10 @@ def register_liff(app, svc):
             raise ApiError("找不到這筆行程", 404)
         return item
 
+    def writable(patient):
+        if svc.calendar_locked(patient["patient_id"]):
+            raise ApiError("行事曆由看護和家屬安排。需要自己修改時，請家屬開放權限。", 403)
+
     def not_past(value):
         if value < svc.now() - timedelta(minutes=5):
             raise ApiError("請選擇現在以後的時間")
@@ -461,6 +470,7 @@ def register_liff(app, svc):
     def elder_calendar(line_user_id, patient, body):
         if request.method == "GET":
             return calendar_payload(svc, patient)
+        writable(patient)
         title = _text(body.get("title"), 40, "行程名稱")
         location = body.get("location")
         location = " ".join(location.split())[:100] if isinstance(location, str) else ""
@@ -475,10 +485,11 @@ def register_liff(app, svc):
     @app.route("/liff/api/elder/calendar/<event_id>", methods=["PATCH", "DELETE"], endpoint="liff_elder_event")
     @api
     def elder_event(line_user_id, patient, body, event_id):
+        writable(patient)
         item = own_event(patient, event_id)
         title = item.get("title") or "未命名行程"
         if request.method == "DELETE":
-            svc.delete_event(item["id"], patient["patient_id"])
+            svc.delete_event(item["id"], patient["patient_id"], actor=patient["user_id"])
             ticket = receipt(line_user_id, f"刪除行程：{title}", "text", f"已刪除行程：{title}")
         else:
             changes = []
@@ -502,7 +513,7 @@ def register_liff(app, svc):
             if not changes:
                 raise ApiError("沒有要修改的內容")
             for field, value in changes:
-                svc.update_event(item["id"], patient["patient_id"], field, value)
+                svc.update_event(item["id"], patient["patient_id"], field, value, actor=patient["user_id"])
             when = (starts_at or item["starts_at"]).astimezone(svc.tz) if (starts_at or item["starts_at"]).tzinfo else (starts_at or item["starts_at"])
             text = f"行程修改完成。\n{title}\n時間：{when.strftime('%Y-%m-%d %H:%M')}"
             ticket = receipt(line_user_id, f"修改行程：{title}", "text", text)

@@ -59,6 +59,7 @@ class ElderApi(unittest.TestCase):
             create_event=Mock(), update_event=Mock(), delete_event=Mock(),
             timeline_url=Mock(return_value="https://example.test/health/timeline/abc"),
             timeline_hours=24,
+            calendar_locked=Mock(return_value=False), reporters=lambda pid: {},
             save_upload=Mock(return_value="/tmp/liff_x.jpg"),
             reminders=Mock(return_value={"available": True, "enabled": True, "contacts": []}),
         )
@@ -166,6 +167,13 @@ class ElderApi(unittest.TestCase):
         self.assertEqual([c.args[2] for c in self.svc.update_event.call_args_list], ["title"])
         self.assertEqual(self.call("PATCH", "calendar/e1", {"starts_at": "2026-12-24T09:30"}).status_code, 400)
         self.assertEqual(self.call("DELETE", "calendar/e1").status_code, 200)
+
+    def test_calendar_is_read_only_when_caregiver_manages_it(self):
+        self.svc.calendar_locked.return_value = True
+        self.assertTrue(self.call("GET", "calendar").get_json()["locked"])
+        self.assertEqual(self.call("POST", "calendar", {"title": "領藥", "starts_at": "2027-01-07T09:00"}).status_code, 403)
+        self.assertEqual(self.call("DELETE", "calendar/e1").status_code, 403)
+        self.svc.create_event.assert_not_called()
 
     def test_reminder_toggle_validates_change(self):
         self.assertEqual(self.call("POST", "reminders", {"enabled": "yes"}).status_code, 400)

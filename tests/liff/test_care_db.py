@@ -1,0 +1,276 @@
+"""看護／家屬 LIFF 端對端：真的 app.py ＋ 可丟棄的 PostgreSQL，不連 LINE。
+
+設定 MED_TEST_DSN 才會執行。每次建立新的測試資料庫，結束後刪除，不碰原本的庫。
+"""
+import importlib
+import os
+import sys
+import unittest
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+DSN = os.getenv("MED_TEST_DSN")
+TZ = ZoneInfo("Asia/Taipei")
+NOON = datetime.now(TZ).replace(hour=12, minute=34, second=0, microsecond=0)
+
+
+@unittest.skipUnless(DSN, "Set MED_TEST_DSN to a disposable PostgreSQL database")
+class CareFlow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import psycopg2
+        from psycopg2.extensions import make_dsn, parse_dsn
+        cls.pg = psycopg2
+        cls.name = "care_test_" + uuid.uuid4().hex[:12]
+        cls.admin = psycopg2.connect(DSN)
+        cls.admin.autocommit = True
+        cls.admin.cursor().execute(f"CREATE DATABASE {cls.name}")
+        cls.dsn = make_dsn(**{**parse_dsn(DSN), "dbname": cls.name})
+        with psycopg2.connect(cls.dsn) as db:
+            db.cursor().execute((Path(__file__).parent / "care_schema.sql").read_text(encoding="utf-8"))
+        db.close()
+        env = {"DATABASE_URL": cls.dsn, "CHANNEL_ACCESS_TOKEN": "test", "CHANNEL_SECRET": "test", "OPENAI_API_KEY": "test",
+               "LIFF_ID": "1-test", "LIFF_CHANNEL_ID": "1", "CARE_LANGS": "en,zh"}
+        cls.env = patch.dict(os.environ, env)
+        cls.env.start()
+        sys.modules.pop("app", None)
+        cls.app = importlib.import_module("app")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.env.stop()
+        sys.modules.pop("app", None)
+        cls.admin.cursor().execute(f"DROP DATABASE IF EXISTS {cls.name} WITH (FORCE)")
+        cls.admin.close()
+
+    def setUp(self):
+        self.now = NOON
+        self.pushed, self.replies = [], []
+        app = self.app
+        api = SimpleNamespace(
+            push_message=lambda request: self.pushed.append((request.to, getattr(request.messages[0], "text", "") or request.messages[0].alt_text)),
+            reply_message=lambda request: self.replies.append(request.messages[0]))
+        for target, name, value in (
+            (app, "taipei_now", lambda: self.now), (app.LIFF_SERVICES, "now", lambda: self.now),
+            (app, "get_messaging_api", lambda: (SimpleNamespace(close=lambda: None), api)),
+        ):
+            p = patch.object(target, name, value); p.start(); self.addCleanup(p.stop)
+        p = patch("liff.care_api.verify_id_token", side_effect=lambda token, channel: token); p.start(); self.addCleanup(p.stop)
+        p = patch("liff.elder_api.verify_id_token", side_effect=lambda token, channel: token); p.start(); self.addCleanup(p.stop)
+        self.client = app.app.test_client()
+        self.sql("DELETE FROM medication_logs; DELETE FROM calendar_events; DELETE FROM abnormal_reports; "
+                 "TRUNCATE care_change_log; DELETE FROM care_elder_calendar_permissions; DELETE FROM caregiver_selected_patients")
+        self.elder, self.elder2 = (self.sql("SELECT id::text FROM patients WHERE full_name=%s", (n,))[0][0] for n in ("王秀英", "林阿月"))
+
+    def sql(self, text, args=None):
+        with self.pg.connect(self.dsn) as db:
+            cur = db.cursor()
+            cur.execute(text, args)
+            rows = cur.fetchall() if cur.description else None
+        db.close()
+        return rows
+
+    def call(self, who, method, path, body=None, p=None, base="care"):
+        query = f"?p={p or self.elder}" if base == "care" and path != "me" else ""
+        return self.client.open(f"/liff/api/{base}/{path}{query}", method=method, json=body, headers={"Authorization": "Bearer " + who})
+
+    def slot(self, data, name):
+        return next(s for s in data["slots"] if s["slot"] == name)
+
+    def log(self):
+        return self.sql("SELECT action,actor_name,before_text,after_text,notified FROM care_change_log ORDER BY id")
+
+    # ---------- 權限 ----------
+
+    def test_only_assigned_caregiver_and_own_family(self):
+        self.assertEqual(self.call("U-care", "GET", "today").status_code, 200)
+        self.assertEqual(self.call("U-daughter", "GET", "family").status_code, 200)
+        for who, path in (("U-other", "today"), ("U-stranger", "family"), ("U-elder", "today"),
+                          ("U-daughter", "report"), ("U-care", "family"), ("U-nobody", "today")):
+            self.assertIn(self.call(who, "POST" if path == "report" else "GET", path, {} if path == "report" else None).status_code, (403,), (who, path))
+        self.assertEqual(self.call("U-daughter", "GET", "family", p=self.elder2).status_code, 403)
+        self.assertEqual(self.call("U-daughter", "POST", "today/lunch/given", {}).status_code, 403)
+
+    def test_me_lists_patients_and_open_languages(self):
+        data = self.call("U-care", "GET", "me").get_json()
+        self.assertEqual(sorted(p["name"] for p in data["patients"]), ["林阿月", "王秀英"])
+        self.assertEqual(data["languages"], ["en", "zh"])
+        self.assertIsNone(data["selected"])
+        self.call("U-care", "POST", "select", {})
+        self.assertEqual(self.call("U-care", "GET", "me").get_json()["selected"], self.elder)
+
+    # ---------- 服藥同步 ----------
+
+    def test_first_reporter_is_kept_and_both_sides_see_it(self):
+        before = self.slot(self.call("U-care", "GET", "today").get_json(), "lunch")
+        self.assertEqual(before["state"], "now")
+        first = self.call("U-care", "POST", "today/lunch/given", {}).get_json()
+        self.assertTrue(first["recorded"])
+        self.now += timedelta(minutes=3)
+        elder = self.call("U-elder", "POST", "today/lunch/taken", {}, base="elder").get_json()
+        lunch = self.slot(elder["today"], "lunch")
+        self.assertEqual({(x["taken_at"], x["by_caregiver"]) for x in lunch["items"]}, {("12:34", True)})
+        again = self.call("U-care", "POST", "today/lunch/given", {}).get_json()
+        self.assertFalse(again["recorded"])
+        self.assertEqual(self.slot(again["today"], "lunch")["by"], {"role": "caregiver", "name": "Siti"})
+        self.assertEqual([row[:2] for row in self.log()], [("dose_given", "Siti")])
+        self.assertEqual(self.pushed, [])
+
+    def test_unset_restarts_reminders_and_tells_family_only(self):
+        self.call("U-elder", "POST", "today/lunch/taken", {}, base="elder")
+        response = self.call("U-care", "POST", "today/lunch/unset", {})
+        self.assertEqual(self.slot(response.get_json()["today"], "lunch")["state"], "now")
+        self.assertEqual({r[0] for r in self.sql("SELECT status::text FROM medication_logs")}, {"scheduled"})
+        self.assertEqual({who for who, _ in self.pushed}, {"U-daughter", "U-son"})
+        self.assertIn("看護 Siti 的帳號", self.pushed[0][1])
+        self.assertIn("長者 王秀英 的帳號", self.log()[-1][2])
+        self.assertEqual(self.call("U-care", "POST", "today/lunch/unset", {}).status_code, 400)
+
+    def test_time_window_and_late_record(self):
+        self.assertEqual(self.call("U-care", "POST", "today/dinner/given", {}).status_code, 400)
+        today = self.call("U-care", "GET", "today").get_json()
+        self.assertEqual(self.slot(today, "breakfast")["state"], "past")
+        self.assertEqual(self.slot(today, "dinner")["state"], "next")
+        self.call("U-care", "POST", "today/breakfast/given", {})
+        self.assertEqual(self.log()[-1][0], "dose_late")
+        self.assertEqual(len(self.pushed), 2)
+
+    def test_refused_shows_until_given(self):
+        response = self.call("U-care", "POST", "report", {"issues": ["refuse_service"], "text": "dia tidak mau", "slot": "lunch"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.slot(self.call("U-care", "GET", "today").get_json(), "lunch")["state"], "refused")
+        self.call("U-care", "POST", "today/lunch/given", {})
+        self.assertEqual(self.slot(self.call("U-care", "GET", "today").get_json(), "lunch")["state"], "given")
+
+    # ---------- 異常回報與 SOS ----------
+
+    def test_report_details_stay_private(self):
+        data = self.call("U-care", "POST", "report", {"issues": ["vomiting"], "text": "after lunch"}).get_json()
+        self.assertEqual(data["sent"], 2)
+        self.assertEqual(data["contacts"], [{"name": "陳美玲", "phone": "0912345678"}])  # 119 沒有撥號按鈕
+        messages = dict(self.pushed)
+        self.assertEqual(set(messages), {"U-daughter", "U-son", "C-group"})
+        self.assertIn("after lunch", messages["U-daughter"])
+        self.assertIn("嘔吐", messages["C-group"])
+        self.assertNotIn("after lunch", messages["C-group"])
+        self.assertEqual(self.sql("SELECT report_type,severity FROM abnormal_reports"), [("嘔吐", "urgent")])
+        self.assertEqual(self.call("U-care", "POST", "report", {"issues": []}).status_code, 400)
+        self.assertEqual(self.call("U-care", "POST", "report", {"issues": ["x"]}).status_code, 400)
+
+    def event(self, who, group="C-group", text=None):
+        source = SimpleNamespace(type="group" if group else "user", user_id=who, group_id=group, room_id=None)
+        return SimpleNamespace(source=source, reply_token="r", message=SimpleNamespace(text=text, id="m"))
+
+    def test_group_card_needs_bound_group_and_permission(self):
+        names = lambda who, group="C-group": [p["patient_name"] for p in self.app.group_care_patients(self.event(who, group), who)]
+        self.assertEqual(names("U-care"), ["王秀英"])
+        self.assertEqual(names("U-daughter"), ["王秀英"])
+        self.assertEqual(names("U-elder"), ["王秀英"])
+        self.assertEqual(names("U-other"), [])
+        self.assertEqual(names("U-stranger"), [])
+        self.assertEqual(names("U-care", "C-unbound"), [])
+        self.app.handle_text_message(self.event("U-care", text="選單"))
+        card = self.replies[-1].to_json()
+        self.assertIn(f"https://liff.line.me/1-test/care/today?p={self.elder}", card)
+        self.assertNotIn("脈優錠", card)
+
+    def test_group_sos_asks_first_then_alerts_and_never_dials_short_numbers(self):
+        event = self.event("U-care")
+        self.app.handle_care_sos(event, "care_sos", {"p": [self.elder]})
+        card = self.replies[-1].to_json()
+        self.assertEqual(self.pushed, [])
+        self.assertIn("tel:0912345678", card)
+        self.assertNotIn("tel:119", card)
+        self.app.handle_care_sos(event, "care_sos_all", {"p": [self.elder]})
+        self.assertLessEqual({"U-daughter", "U-son", "C-group"}, {who for who, _ in self.pushed})
+        self.pushed.clear()
+        self.app.handle_care_sos(self.event("U-stranger"), "care_sos_all", {"p": [self.elder]})
+        self.app.handle_care_sos(event, "care_sos_all", {"p": [self.elder2]})  # 不是這個群組的長者
+        self.assertEqual(self.pushed, [])
+
+    def test_private_sos_asks_who_when_nobody_is_selected(self):
+        event = self.event("U-care", None)
+        self.app.handle_caregiver_postback(event, "caregiver_sos_contact", {"contact": ["1"]})
+        self.assertEqual(self.pushed, [])
+        self.assertEqual(len(self.replies[-1].quick_reply.items), 2)
+        self.app.handle_caregiver_postback(event, "caregiver_sos_contact", {"contact": ["1"], "p": [self.elder]})
+        self.assertEqual([who for who, _ in self.pushed], ["U-daughter"])
+        self.assertIn("tel:0912345678", self.replies[-1].to_json())
+        for value in ("119", "110", "112", "", None, "1922"):
+            self.assertIsNone(self.app.dialable_phone(value))
+
+    # ---------- 行事曆與紀錄 ----------
+
+    def test_calendar_changes_are_logged_and_restorable(self):
+        day = (self.now + timedelta(days=3)).strftime("%Y-%m-%d")
+        data = self.call("U-care", "POST", "calendar", {"title": "回診", "location": "心臟科", "starts_at": f"{day}T09:30"}).get_json()
+        event = data["events"][0]
+        self.assertEqual(event["changed"]["name"], "Siti")
+        self.assertEqual(self.pushed, [])
+        moved = self.call("U-care", "PATCH", f"calendar/{event['id']}", {"title": "回診", "starts_at": f"{day}T14:00"})
+        self.assertEqual(moved.get_json()["events"][0]["starts_at"], f"{day}T14:00")
+        self.assertEqual(len(self.pushed), 2)
+        self.call("U-daughter", "PATCH", f"calendar/{event['id']}", {"title": "看診"})
+        self.call("U-care", "DELETE", f"calendar/{event['id']}")
+        self.assertEqual([(r[0], r[1]) for r in self.log()],
+                         [("calendar_add", "Siti"), ("calendar_move", "Siti"), ("calendar_edit", "陳美玲"), ("calendar_delete", "Siti")])
+        self.assertIn("09:30", self.log()[1][2]); self.assertIn("14:00", self.log()[1][3])
+        feed = self.call("U-daughter", "GET", "family").get_json()["feed"]
+        self.assertEqual(feed[0]["restore"], event["id"])
+        self.assertEqual(self.call("U-care", "POST", f"calendar/{event['id']}/restore", {}).status_code, 403)
+        feed = self.call("U-daughter", "POST", f"calendar/{event['id']}/restore", {}).get_json()["feed"]
+        self.assertEqual([x["restore"] for x in feed if x["restore"]], [])
+        self.assertEqual(len(self.call("U-care", "GET", "calendar").get_json()["events"]), 1)
+        past = (self.now - timedelta(days=1)).strftime("%Y-%m-%dT09:00")
+        self.assertEqual(self.call("U-care", "POST", "calendar", {"title": "x", "starts_at": past}).status_code, 400)
+
+    def test_log_cannot_be_changed_or_deleted(self):
+        self.call("U-care", "POST", "today/lunch/given", {})
+        for statement in ("UPDATE care_change_log SET actor_name='x'", "DELETE FROM care_change_log"):
+            with self.assertRaises(self.pg.Error):
+                self.sql(statement)
+        self.assertEqual(len(self.log()), 1)
+
+    def test_elder_calendar_is_read_only_until_family_allows(self):
+        body = {"title": "領藥", "starts_at": (self.now + timedelta(days=2)).strftime("%Y-%m-%dT09:00")}
+        self.assertTrue(self.call("U-elder", "GET", "calendar", base="elder").get_json()["locked"])
+        self.assertEqual(self.call("U-elder", "POST", "calendar", body, base="elder").status_code, 403)
+        self.assertEqual(self.call("U-care", "POST", "elder-calendar", {"allowed": True}).status_code, 403)
+        self.assertTrue(self.call("U-daughter", "POST", "elder-calendar", {"allowed": True}).get_json()["elder_calendar"])
+        self.assertEqual(self.call("U-elder", "POST", "calendar", body, base="elder").status_code, 200)
+        self.assertEqual([(r[0], r[1]) for r in self.log()], [("calendar_allow", "陳美玲"), ("calendar_add", "王秀英")])
+        self.sql("DELETE FROM care_elder_calendar_permissions; UPDATE caregiver_patient_assignments SET is_active=FALSE")
+        try:
+            self.assertFalse(self.call("U-elder", "GET", "calendar", base="elder").get_json()["locked"])
+        finally:
+            self.sql("UPDATE caregiver_patient_assignments SET is_active=TRUE")
+
+    def test_history_medicines_and_photo(self):
+        yesterday = self.now - timedelta(days=1)
+        self.sql("""INSERT INTO medication_logs(schedule_id,medication_id,patient_id,scheduled_at,taken_at,status)
+            SELECT ms.id,m.id,m.patient_id,(%s::date+ms.schedule_time) AT TIME ZONE 'Asia/Taipei',
+              CASE WHEN ms.meal_slot='lunch' THEN (%s::date+ms.schedule_time+interval '45 minutes') AT TIME ZONE 'Asia/Taipei' END,
+              CASE WHEN ms.meal_slot='lunch' THEN 'taken' ELSE 'scheduled' END::log_status
+            FROM medication_schedules ms JOIN medications m ON m.id=ms.medication_id""", (yesterday.date(), yesterday.date()))
+        days = self.call("U-care", "GET", "history").get_json()["days"]
+        self.assertEqual({s["slot"]: s["state"] for s in days[0]["slots"]}, {"breakfast": "none", "lunch": "late", "dinner": "none"})
+        self.assertEqual(days[0]["slots"][1]["minutes"], 45)
+        self.assertEqual(len(self.call("U-care", "GET", "medicines").get_json()["current"]), 2)
+        import io
+        up = lambda data: self.client.post(f"/liff/api/care/photo?p={self.elder}", headers={"Authorization": "Bearer U-care"},
+                                           data={"photo": (io.BytesIO(data), "p.jpg")}, content_type="multipart/form-data")
+        self.assertEqual(up(b"GIF89a").status_code, 400)
+        ticket = up(b"\xff\xd8\xff\xe0x").get_json()["receipt"]
+        with patch.object(self.app, "start_medication_scan_reply") as scan:
+            self.assertTrue(self.app.handle_liff_receipt(self.event("U-care", None, ticket["text"]), "U-care"))
+        os.remove(scan.call_args.args[2])
+        row = self.sql("SELECT s.patient_id::text,u.line_user_id FROM ai_medication_scans s JOIN app_users u ON u.id=s.uploaded_by")
+        self.assertEqual(row, [(self.elder, "U-care")])
+
+
+if __name__ == "__main__":
+    unittest.main()

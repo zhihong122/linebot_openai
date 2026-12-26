@@ -11,6 +11,8 @@ from contextlib import closing
 
 import requests
 
+from medications import care_log
+
 TZ = timezone(timedelta(hours=8))
 COMMANDS = {"服藥時間", "通知對象", "開啟服藥提醒", "關閉服藥提醒", "服藥提醒狀態", "開啟未回報通知", "關閉未回報通知"}
 OWNER = """
@@ -222,7 +224,12 @@ def action(cur, line, data, now):
             reported_by=%s,note='長者確認此時段已服用',updated_at=CURRENT_TIMESTAMP
             WHERE id::text=ANY(%s) AND status::text='scheduled'""",
                     (now, rows[0][2], [r[0] for r in rows]))
-        return f"已記錄 {stamp} 的 {cur.rowcount} 項服藥回報。", []
+        count = cur.rowcount
+        if count:
+            cur.execute("SELECT patient FROM med_reminder_slots WHERE token=%s", (token,))
+            care_log.add(cur, cur.fetchone()[0], rows[0][2], "dose_given",
+                         item=f"{stamp} 的藥", after=f"已服藥 {now.astimezone(TZ):%H:%M}")
+        return f"已記錄 {stamp} 的 {count} 項服藥回報。", []
     names = "\n".join("・"+(name or "未命名")[:90] for _, name in items[:30])
     if len(items)>30 or any(not name or len(name)>90 for _,name in items):
         return "清單過長或缺少藥名，請另行核對用藥紀錄。", []

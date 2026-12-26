@@ -143,7 +143,7 @@
       }
       const rest = data.slots.filter(s => s !== hero).map(s => {
         const at = s.items.map(x => x.taken_at).filter(Boolean).sort().pop();
-        const st = !s.items.length ? '<em class="n0">沒有藥</em>' : s.taken ? `<em class="ok1">✓ 已吃 ${esc(at || '')}</em>` : `<em class="w">${esc(s.time || '')} 還沒吃</em>`;
+        const st = !s.items.length ? '<em class="n0">沒有藥</em>' : s.taken ? `<em class="ok1">✓ 已吃 ${esc(at || '')}${s.items.some(x => x.by_caregiver) ? '・看護登記' : ''}</em>` : `<em class="w">${esc(s.time || '')} 還沒吃</em>`;
         const open = openSlot === s.slot && s.items.length;
         return `<li class="${!s.items.length ? 'off' : ''}"><button class="row" data-open="${esc(s.slot)}" ${s.items.length ? '' : 'disabled'} aria-expanded="${!!open}">${img(SLOT_ICON[s.slot])}<b>${esc(s.name)}</b>${st}</button>
           ${open ? `<div class="more">${drugs(s)}${s.taken ? '' : `<button class="go" data-take="${esc(s.slot)}">${esc(s.name)}的藥我吃了</button>`}</div>` : ''}</li>`;
@@ -441,13 +441,13 @@
         const x = new Date(e.starts_at.slice(0, 10) + 'T00:00');
         return `<div class="evc"><div class="dt"><small>${x.getMonth() + 1}月</small><b>${x.getDate()}</b><small>週${WD[x.getDay()]}</small></div>
           <div class="evi"><b>${esc(e.title)}</b><small>${fmtDT(e.starts_at).replace(/^.*）/, '')}・${e.follow_up ? '原訂回診' : '自行新增'}</small>${e.location ? `<small>${esc(e.location)}</small>` : ''}</div>
-          <button class="sec auto" data-edit="${esc(e.id)}">修改</button></div>`;
+          ${data.locked ? '' : `<button class="sec auto" data-edit="${esc(e.id)}">修改</button>`}</div>`;
       }).join('');
       layout('calendar', data.patient_name, nav,
-        section(0, nav[0], '<button class="go" id="add">＋ 新增行程</button>' + (cards || '<div class="empty">目前沒有行程，按上面「新增行程」</div>'), `${ev.length} 個行程・點「修改」可以改時間或刪除`) +
+        section(0, nav[0], (data.locked ? '' : '<button class="go" id="add">＋ 新增行程</button>') + (cards || `<div class="empty">目前沒有行程${data.locked ? '' : '，按上面「新增行程」'}</div>`), data.locked ? `${ev.length} 個行程・由看護和家屬安排` : `${ev.length} 個行程・點「修改」可以改時間或刪除`) +
         section(1, nav[1], fu.map(e => `<div class="remind"><b>${e.days_left === 0 ? '今天' : e.days_left + ' 天後'}</b><div>${esc(e.title)}<br>${fmtDT(e.starts_at)}<br>${esc(e.location || '地點未填寫')}</div></div>`).join('') || '<div class="empty">目前沒有回診單建立的回診提醒</div>', '回診前一天會在聊天室提醒') +
         section(2, nav[2], '<div class="hint">近 7 天的服藥、不舒服回報、心率、血氧。看診時打開給醫師看。</div><button class="go" id="visit">打開看診資料</button>', '給醫師看'), 'chips');
-      $('#add').onclick = () => edit(null);
+      if ($('#add')) $('#add').onclick = () => edit(null);
       $$('[data-edit]').forEach(b => b.onclick = () => edit(data.events.find(e => e.id === b.dataset.edit)));
       $('#visit').onclick = async e => {
         busy(e.currentTarget, true);
