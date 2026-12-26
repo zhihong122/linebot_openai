@@ -5,7 +5,7 @@
 確認後才真的發佈：
     python -m Richmenu.publish_caregiver_liff --apply
 
-語言依環境變數 CARE_LANGS（預設 en,zh）。印尼文 id、越南文 vi 校對後再加進去。
+語言依環境變數 CARE_LANGS（預設 en,zh,id,vi）。印尼文、越南文尚未經母語者校對。
 舊選單不會刪除。回滾：
     python -m Richmenu.publish_caregiver_liff --rollback
 會把看護綁回舊的 caregiver_main，並移除新選單的 alias；之後綁定會自動用舊選單。

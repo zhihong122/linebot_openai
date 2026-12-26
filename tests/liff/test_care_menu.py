@@ -38,15 +38,17 @@ class Menu(unittest.TestCase):
                 self.assertLess(image.stat().st_size, 1024 * 1024)
                 self.assertLessEqual(len(item["menu"]["chatBarText"]), 14)
 
-    def test_languages_need_opt_in(self):
+    def test_languages_can_be_limited(self):
         with patch.dict("os.environ", {}, clear=False):
             import os
             os.environ.pop("CARE_LANGS", None)
-            self.assertEqual(care_api.care_languages(), ["en", "zh"])
-            self.assertEqual(care_api.care_language("id"), "en")
+            self.assertEqual(care_api.care_languages(), ["en", "zh", "id", "vi"])
+            self.assertEqual(care_api.care_language("vi"), "vi")
+            self.assertEqual(care_api.care_language("tl"), "en")
             self.assertEqual(care_api.care_language("zh-TW"), "zh")
         with patch.dict("os.environ", {"CARE_LANGS": "en,id"}):
             self.assertEqual(care_api.care_language("id-ID"), "id")
+            self.assertEqual(care_api.care_language("vi"), "en")
 
     def test_page_text_is_complete(self):
         source = (ROOT / "liff/web/care/care-text.js").read_text(encoding="utf-8")

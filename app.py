@@ -23,7 +23,7 @@ from liff import receipts as liff_receipts
 from liff.care_api import care_language, care_url, register_care
 from liff.elder_api import register_liff
 from openai import OpenAI
-from medications import care_log, reminders
+from medications import care_ask, care_log, reminders
 from medications.medication_analyzer import analyze_medication_image
 from medications.medication_rag import enrich_medication_result
 from medications import medication_pick
@@ -3131,12 +3131,12 @@ def caregiver_liff_menu_alias(line_user_id):
 
 def link_caregiver_home_menu(line_user_id):
     alias = caregiver_liff_menu_alias(line_user_id)
-    if alias:
+    # 這個語言的新選單還沒發佈時先用英文版，都沒有才沿用舊選單。
+    for name in dict.fromkeys([alias, "cgl_main_en"]) if alias else ():
         try:
-            return link_rich_menu_alias(line_user_id, alias)
+            return link_rich_menu_alias(line_user_id, name)
         except RuntimeError:
-            # 新選單還沒用 publish_caregiver_liff 發佈，先沿用舊選單。
-            app.logger.warning("Caregiver LIFF menu is not published; using the previous menu")
+            app.logger.warning("Caregiver LIFF menu is not published: %s", name)
     return link_rich_menu_alias(
         line_user_id,
         caregiver_home_alias(line_user_id),
@@ -6768,6 +6768,105 @@ def start_elder_rag_reply(event, user_text, user_id, payload):
     return True
 
 
+def caregiver_rag_items(language, patient_id):
+    items = [postback_item(care_ask.text(language, "end"), f"action=care_rag_end&lang={language}")]
+    link = care_url("medicines", patient_id)
+    if link:
+        items.insert(0, QuickReplyItem(action=URIAction(label=care_ask.text(language, "other")[:20], uri=link)))
+    return items
+
+
+def handle_caregiver_rag_text(event, user_text, user_id, payload):
+    """看護問答中的文字。逾時就結束問答並回傳 False，讓訊息照一般流程處理。"""
+    language = payload.get("lang", "en")
+    try:
+        expired = taipei_now() - datetime.fromisoformat(payload["started"]) > timedelta(minutes=care_ask.EXPIRE_MINUTES)
+    except (KeyError, ValueError):
+        expired = True
+    if expired:
+        clear_operation_state(user_id)
+        return False
+    if user_text.lower() in {"結束問答", "結束", "取消", "end", "cancel", "selesai", "batal",
+                             care_ask.text(language, "end").lower()}:
+        clear_operation_state(user_id)
+        reply_text(event.reply_token, care_ask.text(language, "ended"))
+        return True
+    if not caregiver_rag_patient(user_id, payload):
+        clear_operation_state(user_id)
+        reply_text(event.reply_token, care_ask.text(language, "changed"))
+        return True
+    return start_caregiver_rag_reply(event, user_text, user_id, payload)
+
+
+def caregiver_rag_patient(user_id, payload):
+    """仍是目前選擇、而且仍有權限的患者才回答。"""
+    patient = get_selected_caregiver_patient(user_id, required=False)
+    return patient if patient and str(patient["patient_id"]) == str(payload.get("patient_id")) else None
+
+
+def caregiver_rag_answer(user_id, question, payload):
+    """中文查仿單，再翻成看護的語言；譯文數字對不上就只給中文。"""
+    from RAG.rag.translate import translate
+    language = payload.get("lang", "en")
+    medication = get_patient_medication(payload["patient_id"], payload["medication_id"])
+    drug_id = None
+    if medication and medication_is_current(medication, taipei_now().date()):
+        drug_id = payload.get("rag_drug_id") or _elder_rag_names([medication]).get(
+            str(medication["id"]), {}).get("drug_id")
+    if drug_id is None:
+        return care_ask.text(language, "nodrug")
+    asked = question if care_ask.is_chinese(question) else translate(question, "zh")
+    if not asked:
+        return care_ask.text(language, "retry")
+    scope = (user_id, "caregiver_selected", payload["patient_id"], payload["medication_id"], payload["rag_session"])
+    answer, _ = _memory_rag(scope, asked, selected_id=drug_id)
+    if language == "zh":
+        return answer
+    return care_ask.compose(language, answer, translate(care_ask.body_of(answer), language), asked)
+
+
+def start_caregiver_rag_reply(event, user_text, user_id, payload):
+    language = payload.get("lang", "en")
+    if not rag_enabled():
+        reply_text(event.reply_token, care_ask.text(language, "off"))
+        return True
+    if not _rag_slots.acquire(blocking=False):
+        reply_text(event.reply_token, care_ask.text(language, "busy"))
+        return True
+
+    def run():
+        api_client = None
+        try:
+            try:
+                answer = caregiver_rag_answer(user_id, user_text.strip(), payload)
+            except Exception:
+                app.logger.error("Caregiver medicine answer failed: %s", type(sys.exc_info()[1]).__name__)
+                answer = care_ask.text(language, "failed")
+            state = get_operation_state(user_id)
+            # 回答期間結束問答、換藥或換患者，就不送出舊的回答。
+            if (not state or state["action"] != "caregiver_rag_chat" or state["payload"] != payload
+                    or not caregiver_rag_patient(user_id, payload)):
+                return
+            api_client, messaging_api = get_messaging_api()
+            messaging_api.push_message(PushMessageRequest(to=user_id, messages=[TextMessage(
+                text=safe_text(answer),
+                quick_reply=QuickReply(items=caregiver_rag_items(language, payload["patient_id"])))]))
+        except Exception:
+            app.logger.warning("Caregiver medicine reply failed: %s", type(sys.exc_info()[1]).__name__)
+        finally:
+            if api_client is not None:
+                api_client.close()
+            _rag_slots.release()
+
+    try:
+        show_rag_loading(event.source)
+        threading.Thread(target=run, daemon=True, name="caregiver-drug-rag-query").start()
+    except Exception:
+        _rag_slots.release()
+        raise
+    return True
+
+
 def query_drug_rag(question, *, drug_id=None, drug_ids=(), memory=None, required_id=None):
     try:
         from RAG.rag.service import answer_drug_question
@@ -7067,6 +7166,9 @@ LIFF_SERVICES = SimpleNamespace(
     today_meds=lambda patient_id: list_elder_today_medications(patient_id),
     mark_taken=mark_elder_meal_taken,
     undo_taken=undo_elder_meal_taken,
+    unset_taken=unset_meal_taken,
+    tell=tell_family_change,
+    slot_label=lambda slot: ELDER_MEAL_LABELS[slot],
     taken_text=elder_taken_result_text,
     all_meds=lambda patient_id: list_patient_medications(patient_id, active_only=False),
     get_med=get_patient_medication,
@@ -7099,14 +7201,11 @@ register_care(app, SimpleNamespace(
     people=care_people,
     select=set_selected_caregiver_patient,
     selected=lambda line_user_id: get_selected_caregiver_patient(line_user_id, required=False),
-    unset_taken=unset_meal_taken,
-    tell=tell_family_change,
     report=save_caregiver_report,
     contacts=list_elder_contacts,
     phone=dialable_phone,
     restore_event=restore_patient_calendar_event,
     normalize_slot=normalize_meal_slot,
-    slot_label=lambda slot: ELDER_MEAL_LABELS[slot],
     deleted_events=deleted_calendar_event_ids,
 ))
 
@@ -7271,7 +7370,11 @@ def handle_liff_receipt(event, user_id):
     if not found:
         return False
     payload = found["payload"]
-    if found["kind"] == "rag":
+    if found["kind"] == "rag" and payload.get("role") == "caregiver":
+        set_operation_state(user_id, "caregiver_rag_chat", care_ask.STEP, payload)
+        reply_message(event.reply_token, make_quick_reply_message(
+            found["body"], caregiver_rag_items(payload["lang"], payload["patient_id"])))
+    elif found["kind"] == "rag":
         set_operation_state(user_id, "elder_rag_chat", "waiting_elder_rag_question", payload)
         reply_message(
             event.reply_token,
@@ -7447,6 +7550,11 @@ def handle_text_message(event):
 
         if user_id and user and user.get("role") == "caregiver":
             caregiver_state = get_operation_state(user_id)
+            if (caregiver_state and caregiver_state.get("action") == "caregiver_rag_chat"
+                    and is_private_chat(event)):
+                if handle_caregiver_rag_text(event, user_text, user_id, caregiver_state["payload"]):
+                    return
+                caregiver_state = None
             if caregiver_state and caregiver_state.get("step") == "waiting_caregiver_issue_text":
                 payload = caregiver_state.get("payload", {})
                 patient = get_selected_caregiver_patient(user_id)
@@ -7758,6 +7866,11 @@ def handle_postback(event):
             return handle_medication_pick(event, params)
 
         if master_roles.handle_postback(event, action, params):
+            return
+
+        if action == "care_rag_end":
+            clear_operation_state(get_user_id(event))
+            reply_text(event.reply_token, care_ask.text(params.get("lang", ["en"])[0], "ended"))
             return
 
         if action in {"care_sos", "care_sos_all"}:

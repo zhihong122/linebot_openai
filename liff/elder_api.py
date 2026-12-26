@@ -141,6 +141,10 @@ def today_payload(svc, patient):
             "time": times[0].strftime("%H:%M") if times else None,
             "items": rows,
             "taken": bool(rows) and all(row["status"] == "taken" for row in rows),
+            # 長者只能改回自己登記的；看護或家屬登記的由他們改。
+            "can_unset": bool(rows) and all(row["status"] == "taken" for row in rows) and all(
+                reporters.get(str(item["schedule_id"]), ("elderly",))[0] in {"elderly", "elder", "patient"}
+                for item in items),
         })
     return {
         "patient_name": patient["patient_name"],
@@ -285,7 +289,7 @@ def register_liff(app, svc):
 
     @app.route("/liff/static/<path:name>", methods=["GET"])
     def liff_static(name):
-        allowed = name in {"app.js", "app.css"} or (
+        allowed = name in {"app.js", "i18n.js", "app.css"} or (
             name.startswith("icons/") and name.count("/") == 1
             and name.endswith(".jpg") and name[6:-4].replace("_", "").isalnum()
         )
@@ -339,6 +343,25 @@ def register_liff(app, svc):
         except RuntimeError as error:
             raise ApiError(str(error)) from error
         cancel_receipt(line_user_id, body.get("receipt_id"))
+        return {"today": today_payload(svc, patient)}
+
+    @app.route("/liff/api/elder/today/<slot>/unset", methods=["POST"], endpoint="liff_elder_unset")
+    @api
+    def elder_unset(line_user_id, patient, body, slot):
+        """「其實還沒吃」：只能改本人登記的，會留紀錄並通知家屬。"""
+        if slot not in SLOTS:
+            raise ApiError("服藥時段不正確")
+        current = next(item for item in today_payload(svc, patient)["slots"] if item["slot"] == slot)
+        if not current["can_unset"]:
+            raise ApiError("這是看護登記的，請不要再吃一次。有錯請告訴看護或家屬。"
+                           if any(item["by_caregiver"] for item in current["items"])
+                           else "這個時段目前沒有已服藥紀錄")
+        try:
+            before = svc.unset_taken(patient, slot, patient["user_id"])
+        except RuntimeError as error:
+            raise ApiError(str(error)) from error
+        svc.tell(patient["patient_id"], patient["user_id"], "dose_unset", item=svc.slot_label(slot),
+                 before=before, after="還沒服藥")
         return {"today": today_payload(svc, patient)}
 
     # ---------- 我的藥物 ----------
@@ -422,7 +445,7 @@ def register_liff(app, svc):
                 text = "已開啟您本人的服藥提醒。滿 30 分鐘未回報會再提醒一次。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：開啟", "text", text)
             else:
-                text = "已關閉您本人的服藥提醒。未回報滿 60 分鐘，家屬和看護仍會收到通知。"
+                text = "已關閉您本人的服藥提醒。未回報滿 60 分鐘，家屬和看護仍會收到通知；看護在 30 分鐘時會先收到提醒。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：關閉", "text", text)
         return result
 
