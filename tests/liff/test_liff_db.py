@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from liff import receipts
-from medications import reminders
+from medications import care_log, reminders
 from tests.integration.test_image_role_integration import load_function
 
 TZ = ZoneInfo("Asia/Taipei")
@@ -75,7 +75,7 @@ class TakenUndo(DbCase):
             dict(schedule_id=2, medication_id=11, schedule_time=time(20, 0), medication_name="B", status="taken"),
         ]
         ns = dict(
-            get_db_connection=self.connect, reminders=reminders, datetime=datetime, timedelta=timedelta,
+            get_db_connection=self.connect, reminders=reminders, care_log=care_log, datetime=datetime, timedelta=timedelta,
             TAIPEI_TZ=TZ, taipei_now=lambda: self.now,
             ELDER_MEAL_LABELS={"dinner": "晚餐藥物"},
             list_elder_today_medications=lambda patient_id, meal_slot=None: meds,
