@@ -1,6 +1,6 @@
 """Medication reminders. All timestamps passed by callers are aware.
 
-長者本人的提醒可以自己關（muted）；未回報滿 60 分鐘的通知一律送給所有已綁定家屬
+長者本人的提醒可以自己關（muted）；滿 30 分鐘未回報會另外提醒受指派的看護；滿 60 分鐘的通知一律送給所有已綁定家屬
 和受指派看護，長者端不能關。排程每輪會替所有長者建立設定列。
 """
 import hashlib
@@ -35,6 +35,12 @@ CONTACTS = """
     SELECT 1 FROM caregiver_patient_assignments c WHERE c.is_active
     AND c.elder_user_id::text=%(owner)s AND c.caregiver_user_id=a.id)))
 """
+CARE30 = {
+    "en": "[No record yet] {name}, medicine at {stamp}.\nPlease check. If it was already given, record it and do not give it again.",
+    "id": "[Belum tercatat] {name}, obat pukul {stamp}.\nMohon diperiksa. Jika sudah diberikan, catat dan jangan berikan lagi.",
+    "vi": "[Chưa ghi nhận] {name}, thuốc lúc {stamp}.\nHãy kiểm tra. Nếu đã cho uống, hãy ghi lại và đừng cho uống lần nữa.",
+    "zh": "【服藥尚未登記】{name} {stamp} 的藥。\n請確認。如果已經給藥，請登記，不要重複給藥。",
+}
 # Shared by materialization, delivery and private replies. Recheck course and weekday.
 PLAN = """
  FROM med_reminder_settings s JOIN patients p ON p.id::text=s.patient
@@ -64,7 +70,7 @@ def contacts(cur, owner):
 
 
 MUTED = "ALTER TABLE med_reminder_settings ADD COLUMN IF NOT EXISTS muted boolean NOT NULL DEFAULT false"
-ALWAYS = "未回報滿 60 分鐘，會通知所有已綁定的家屬和受指派的看護（只含姓名和服藥時段）。這是安全機制，長者端不能關閉。"
+ALWAYS = "未回報滿 60 分鐘，會通知所有已綁定的家屬和受指派的看護（只含姓名和服藥時段）。這是安全機制，長者端不能關閉。看護會在滿 30 分鐘時先收到一次提醒。"
 
 
 def ensure(cur):
@@ -82,6 +88,23 @@ def enroll(cur, now):
     """所有長者都有提醒設定列，家屬和看護的未回報通知才不會漏掉。"""
     cur.execute("INSERT INTO med_reminder_settings(patient,owner_id,enabled_at) SELECT DISTINCT p.id::text,u.id::text,%s"
                 + OWNER + " ON CONFLICT(patient) DO NOTHING", (now,))
+
+
+def caregiver_reminders(cur, owner, patient, name, due):
+    """滿 30 分鐘未回報：提醒受指派的看護，用看護自己的語言，不寫藥名。"""
+    from liff.care_api import care_language, care_url
+    active = contacts(cur, owner)
+    if not active:
+        return []
+    cur.execute("""SELECT a.id::text,l.code FROM app_users a JOIN roles r ON r.id=a.role_id
+                   LEFT JOIN languages l ON l.id=a.language_id
+                   WHERE lower(r.code)='caregiver' AND a.id::text=ANY(%s) ORDER BY 1""", (list(active),))
+    link = care_url("today", patient)
+    jobs = []
+    for uid, code in cur.fetchall():
+        text = CARE30[care_language(code)].format(name=name[:40], stamp=due.astimezone(TZ).strftime("%m/%d %H:%M"))
+        jobs.append(("care30", uid, active[uid], {"type": "text", "text": text + (f"\n{link}" if link else "")}))
+    return jobs
 
 
 def contact_names(cur, owner):
@@ -365,12 +388,16 @@ def targets(cur, token, now):
                "請協助核對。未回報不代表漏服。"}
         return [("contact", uid, dest, msg) for uid, dest in contacts(cur, owner).items()
                 if dest != line]
+    care = []
+    if age >= 30:
+        cur.execute("SELECT patient FROM med_reminder_slots WHERE token=%s", (token,))
+        care = [job for job in caregiver_reminders(cur, owner, cur.fetchone()[0], name, due) if job[2] != line]
     if muted:
-        return []
+        return care
     cur.execute("SELECT snoozed_until FROM med_reminder_slots WHERE token=%s", (token,))
     later = cur.fetchone()[0]
     if later and later > now:
-        return []
+        return care
     stage = "repeat" if later or age >= 30 else "first"
     buttons = [("查看並回報", "review")]
     if stage == "first":
@@ -381,7 +408,7 @@ def targets(cur, token, now):
            "quickReply": {"items": [
                {"type": "action", "action": {"type": "postback", "label": label,
                 "data": f"action=med_slot&op={op}&token={token}"}} for label, op in buttons]}}
-    return [(stage, owner, line, msg)]
+    return [(stage, owner, line, msg)] + care
 
 
 def push(dest, message, key):

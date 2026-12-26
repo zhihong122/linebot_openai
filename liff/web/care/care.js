@@ -114,7 +114,8 @@
         const low = m.days_left != null && m.days_left <= 7;
         return `<div class="card"><div><b>${esc(m.generic || m.name)}</b><small>${t('bagname')}: ${esc(m.name)}${m.dosage ? ' ' + esc(m.dosage) : ''}</small></div>
           ${m.instructions ? `<span>${esc(m.instructions)}</span>` : ''}<div class="left ${low ? 'low' : ''}"><span>${t('left')}</span><strong class="${low ? 'o' : 'g'}">${
-          m.days_left != null ? esc(t('days', {n: Math.max(0, m.days_left)})) : m.remaining != null ? esc(`${m.remaining} ${m.unit}`) : t('unknown')}</strong></div></div>`;
+          m.days_left != null ? esc(t('days', {n: Math.max(0, m.days_left)})) : m.remaining != null ? esc(`${m.remaining} ${m.unit}`) : t('unknown')}</strong></div>
+          ${isFamily() || m.upcoming ? '' : `<button class="sec" data-a="ask" data-v="${esc(m.id)}">${t('ask')}</button>`}</div>`;
       }).join('') || `<div class="hero none"><h3 style="color:var(--ink)">${t('nomed')}</h3></div>`;
     },
     photo() {
@@ -228,6 +229,12 @@
     },
     async unset(v) { data = (await api('POST', `today/${v}/unset`)).today; view = {}; draw(); },
     cant: v => go('report', {slot: v}),
+    async ask(v) {
+      if (!inPrivateChat()) throw new Error(t('askchat'));
+      const r = await api('POST', `medicines/${encodeURIComponent(v)}/ask`, {lang});
+      try { await liff.sendMessages([{type: 'text', text: r.receipt.text}]); } catch (_) { throw new Error(t('failed')); }
+      liff.closeWindow();
+    },
     issue(v) { view.on = view.on.includes(v) ? view.on.filter(x => x !== v) : [...view.on, v]; draw(); },
     async send() {
       view.sent = await api('POST', 'report', {issues: view.on, text: view.text, slot: view.slot || null});

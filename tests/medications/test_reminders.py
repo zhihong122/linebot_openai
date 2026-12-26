@@ -33,7 +33,8 @@ class Flow(unittest.TestCase):
         self.sql("CREATE SCHEMA "+self.schema+"; SET search_path TO "+self.schema)
         self.sql("""
         CREATE TABLE roles(id int,code text);
-        CREATE TABLE app_users(id int,role_id int,line_user_id text,is_active boolean default true,display_name text);
+        CREATE TABLE app_users(id int,role_id int,line_user_id text,is_active boolean default true,display_name text,language_id int);
+        CREATE TABLE languages(id int,code text);
         CREATE TABLE patients(id int,linked_user_id int,full_name text,is_active boolean default true);
         CREATE TABLE families(id int,is_active boolean);
         CREATE TABLE family_members(user_id int,family_id int,member_role text,is_active boolean);
@@ -49,6 +50,8 @@ class Flow(unittest.TestCase):
         INSERT INTO roles VALUES(1,'elderly'),(2,'family'),(3,'caregiver');
         INSERT INTO app_users VALUES(1,1,'E'),(2,2,'F'),(3,3,'C'),(4,2,'X');
         UPDATE app_users SET display_name=line_user_id;
+        INSERT INTO languages VALUES(1,'zh-TW'),(2,'en'),(3,'id');
+        UPDATE app_users SET language_id=3 WHERE id=3;
         INSERT INTO patients VALUES(7,1,'Test');
         INSERT INTO families VALUES(1,true);
         INSERT INTO family_members VALUES(1,1,'elderly',true),(2,1,'family',true);
@@ -110,7 +113,8 @@ class Flow(unittest.TestCase):
         self.sql("DELETE FROM medication_schedules WHERE id=4")
         for n in (0, 29, 30, 35, 59, 60, 65, 95):
             self.tick(n)
-        self.assertEqual(sorted(x[0] for x in self.sent), ["C","E","E","F"])
+        # 30 分鐘：長者第二次＋看護；60 分鐘：家屬＋看護。
+        self.assertEqual(sorted(x[0] for x in self.sent), ["C","C","E","E","F"])
         self.sql("SELECT DISTINCT status FROM medication_logs")
         self.assertEqual(self.cur.fetchall(), [("scheduled",)])
 
@@ -128,7 +132,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.sent[0][2], self.sent[1][2])
         self.setting("關閉服藥提醒")
         self.tick(30)
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual([x[0] for x in self.sent], ["E", "E", "C"])
         # 本人提醒關了，舊的按鈕仍可用來回報。
         self.assertIn("・A", self.click(self.button())[0])
 
@@ -140,7 +144,34 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         for n in (11,30,60):
             self.tick(n)
-        self.assertEqual(sorted(x[0] for x in self.sent), ["C", "E", "E", "F"])
+        self.assertEqual(sorted(x[0] for x in self.sent), ["C", "C", "E", "E", "F"])
+
+    def test_caregiver_reminded_at_30_in_own_language(self):
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        with patch.dict(os.environ, {"LIFF_ID": "1-test"}):
+            self.tick(29)
+            self.assertNotIn("C", [x[0] for x in self.sent])
+            self.tick(30)
+            self.tick(35)
+        texts = [x[1]["text"] for x in self.sent if x[0] == "C"]
+        self.assertEqual(len(texts), 1)
+        self.assertIn("jangan berikan lagi", texts[0])
+        self.assertIn("/care/today?p=7", texts[0])
+        self.assertNotIn("F", [x[0] for x in self.sent])
+
+    def test_no_later_reminder_once_recorded(self):
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        self.tick(0)
+        self.sql("UPDATE medication_logs SET status='taken', reported_by=3")
+        for n in (30, 60):
+            self.tick(n)
+        self.assertEqual([x[0] for x in self.sent], ["E"])
+
+    def test_caregiver_reminded_even_if_elder_muted_or_snoozed(self):
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        self.setting("關閉服藥提醒")
+        self.tick(30)
+        self.assertEqual([x[0] for x in self.sent], ["C"])
 
     def test_stale_confirmation(self):
         self.tick(0)
@@ -175,10 +206,10 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.setting("關閉服藥提醒")
         self.tick(30)
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual([x[0] for x in self.sent], ["E", "C"])
         self.tick(60)
-        self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["C", "F"])
-
+        # 23:45 的 30、60 分鐘各一次，加上 23:55 的 30 分鐘提醒。
+        self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["C", "C", "C", "F"])
 
     def test_resolved_owner(self):
         person = dict(user_id=1, patient_id=7)

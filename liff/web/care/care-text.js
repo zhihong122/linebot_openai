@@ -1,4 +1,4 @@
-/* 看護頁面文字：[英文, 印尼文, 越南文, 中文]。印尼文、越南文是機器翻譯初稿，母語者校對前不開放（見 CARE_LANGS）。 */
+/* 看護頁面文字：[英文, 印尼文, 越南文, 中文]。印尼文、越南文是機器翻譯，尚未經母語者校對；要關掉用 CARE_LANGS。 */
 window.CARE_TEXT = {
   "change": ["Change patient", "Ganti pasien", "Đổi bệnh nhân", "換患者"],
   "ch": ["Change", "Ganti", "Đổi", "更換"],
@@ -10,7 +10,7 @@ window.CARE_TEXT = {
   "tomenu": ["Back to menu", "Kembali ke menu", "Về menu", "回到選單"],
   "choose": ["Choose patient", "Pilih pasien", "Chọn bệnh nhân", "選擇患者"],
   "hist": ["History", "Riwayat", "Lịch sử", "用藥紀錄"],
-  "now": ["Give now", "Beri sekarang", "Cho uống ngay", "現在給藥"],
+  "now": ["Give now", "Berikan sekarang", "Cho uống bây giờ", "現在給藥"],
   "given": ["Given", "Sudah diberikan", "Đã cho uống", "已給藥"],
   "cant": ["Could not give", "Tidak bisa diberikan", "Không cho uống được", "無法給藥"],
   "notgiven": ["Not given", "Tidak diberikan", "Chưa uống", "未給藥"],
@@ -71,7 +71,7 @@ window.CARE_TEXT = {
   "bad": ["Choose a date and time that has not passed.", "Pilih tanggal dan jam yang belum lewat.", "Hãy chọn ngày giờ chưa qua.", "請選還沒過的日期和時間。"],
   "sure": ["Delete this date? The family will be told.", "Hapus jadwal ini? Keluarga akan diberi tahu.", "Xóa lịch này? Gia đình sẽ được báo.", "要刪除這個行程嗎？家屬會收到通知。"],
   "yes": ["Yes, delete", "Ya, hapus", "Có, xóa", "確定刪除"],
-  "no": ["No, keep it", "Tidak, simpan", "Không, giữ lại", "不刪除"],
+  "no": ["No, keep it", "Tidak, jangan hapus", "Không, giữ lại", "不刪除"],
   "lastby": ["Last changed: {w}, {t}", "Terakhir diubah: {w}, {t}", "Sửa lần cuối: {w}, {t}", "最後修改：{w}，{t}"],
   "none": ["No dates yet", "Belum ada jadwal", "Chưa có lịch", "目前沒有行程"],
   "add": ["Add a date", "Tambah jadwal", "Thêm lịch", "新增行程"],
@@ -92,6 +92,8 @@ window.CARE_TEXT = {
   "name": ["Name", "Nama", "Tên", "行程名稱"],
   "unknown": ["Not known", "Tidak diketahui", "Không rõ", "不知道"],
   "nomed": ["No medicine", "Tidak ada obat", "Không có thuốc", "沒有藥物"],
+  "ask": ["Ask about this medicine", "Tanya tentang obat ini", "Hỏi về thuốc này", "問這顆藥"],
+  "askchat": ["Open this page from the private chat with the bot to ask.", "Buka halaman ini dari obrolan pribadi dengan bot untuk bertanya.", "Hãy mở trang này từ trò chuyện riêng với bot để hỏi.", "問藥請從 Bot 的私人聊天室打開。"],
   "uploading": ["Sending...", "Mengirim...", "Đang gửi...", "上傳中…"],
   "private": ["Open this page from the private chat with the bot to send a photo.", "Buka halaman ini dari obrolan pribadi dengan bot untuk mengirim foto.", "Hãy mở trang này từ trò chuyện riêng với bot để gửi ảnh.", "拍藥袋請從 Bot 的私人聊天室打開。"],
   "tochat": ["The result is sent to the chat.", "Hasilnya dikirim ke obrolan.", "Kết quả được gửi vào trò chuyện.", "辨識結果會送到聊天室。"],

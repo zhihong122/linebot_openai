@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from flask import jsonify, make_response, request, send_from_directory
 
-from medications import care_log
+from medications import care_ask, care_log
 
 from . import receipts
 from .auth import LiffAuthError, verify_id_token
@@ -29,8 +29,8 @@ GIVE_AFTER = timedelta(minutes=120)
 
 
 def care_languages():
-    """開放給看護的語言。印尼文、越南文要母語者校對後，才用 CARE_LANGS 打開。"""
-    wanted = [item.strip().lower() for item in os.getenv("CARE_LANGS", "en,zh").split(",")]
+    """開放給看護的語言。要關掉某個語言時，用環境變數 CARE_LANGS 列出要留的。"""
+    wanted = [item.strip().lower() for item in os.getenv("CARE_LANGS", "en,zh,id,vi").split(",")]
     return [item for item in LANGS if item in wanted] or ["en"]
 
 
@@ -331,6 +331,26 @@ def register_care(app, svc):
         return medications_payload(svc, patient)
 
     route("medicines", "medicines", medicines)
+
+    @api("caregiver")
+    def ask(actor, patient, body, medication_id):
+        """選好藥後回聊天室問；回條被取用時才開始問答。"""
+        medication = svc.get_med(patient["patient_id"], medication_id)
+        if not medication or not svc.is_current(medication, svc.now().date()):
+            raise ApiError("找不到使用中的這顆藥", 404)
+        language = body.get("lang")
+        language = language if language in care_languages() else "en"
+        payload, _ = svc.rag_selection(patient, medication)
+        name = svc.med_display(medication, svc.med_names([medication]))
+        generic = medication.get("generic_name") or ""
+        drug = name if language == "zh" or not generic or generic == name else f"{generic}（{name}）"
+        payload.update(role="caregiver", lang=language, started=svc.now().isoformat())
+        prompt = care_ask.text(language, "prompt", drug=drug, patient=patient["patient_name"])
+        svc.select(actor["id"], patient["patient_id"])
+        return {"receipt": with_cursor(svc, lambda cur: receipts.create(
+            cur, actor["line"], care_ask.text(language, "ask", drug=drug), "rag", prompt, payload))}
+
+    route("medicines/<medication_id>/ask", "ask", ask, ("POST",))
 
     # ---------- 異常回報、無法給藥 ----------
 

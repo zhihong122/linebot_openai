@@ -130,6 +130,67 @@ class CareFlow(unittest.TestCase):
         self.assertIn("長者 王秀英 的帳號", self.log()[-1][2])
         self.assertEqual(self.call("U-care", "POST", "today/lunch/unset", {}).status_code, 400)
 
+    def test_elder_can_undo_only_own_record(self):
+        self.call("U-elder", "POST", "today/lunch/taken", {}, base="elder")
+        today = self.call("U-elder", "GET", "today", base="elder").get_json()
+        self.assertTrue(self.slot(today, "lunch")["can_unset"])
+        response = self.call("U-elder", "POST", "today/lunch/unset", {}, base="elder")
+        self.assertFalse(self.slot(response.get_json()["today"], "lunch")["taken"])
+        self.assertEqual(self.log()[-1][:2], ("dose_unset", "王秀英"))
+        self.assertEqual({who for who, _ in self.pushed}, {"U-daughter", "U-son"})
+        self.assertEqual(self.call("U-elder", "POST", "today/lunch/unset", {}, base="elder").status_code, 400)
+        self.call("U-care", "POST", "today/lunch/given", {})
+        self.pushed.clear()
+        response = self.call("U-elder", "POST", "today/lunch/unset", {}, base="elder")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("不要再吃一次", response.get_json()["error"])
+        self.assertEqual(self.pushed, [])
+
+    def say(self, text, source="user"):
+        event = SimpleNamespace(reply_token="t", source=SimpleNamespace(type=source, user_id="U-care", group_id="C-group"),
+                                message=SimpleNamespace(text=text, id="m"))
+        self.app.handle_text_message(event)
+
+    def test_caregiver_asks_about_medicine_in_own_language(self):
+        med = self.sql("SELECT id::text FROM medications WHERE medication_name='脈優錠'")[0][0]
+        asked = []
+
+        class Now:
+            """讓背景執行緒立刻執行。"""
+            def __init__(self, target, **_): self.target = target
+            def start(self): self.target()
+
+        def rag(scope, question, **options):
+            asked.append((question, options["selected_id"]))
+            return "可能頭暈 [1]。\n\n資料來源：\n[1] 脈優錠", {}
+
+        def translate(text, language):
+            return {"zh": "有副作用嗎？", "id": "Bisa pusing [1]."}[language]
+
+        with patch.dict(os.environ, {"CARE_LANGS": "en,zh,id,vi", "RAG_ENABLED": "true"}), \
+                patch.object(self.app, "_elder_rag_names", lambda meds: {med: {"drug_id": 5, "name_zh": "脈優錠"}}), \
+                patch.object(self.app, "_memory_rag", rag), patch.object(self.app, "show_rag_loading", lambda source: None), \
+                patch.object(self.app.threading, "Thread", Now), patch("RAG.rag.translate.translate", translate):
+            self.assertEqual(self.call("U-other", "POST", f"medicines/{med}/ask", {"lang": "id"}).status_code, 403)
+            self.assertEqual(self.call("U-care", "POST", f"medicines/{med}/ask", {"lang": "id"}, p=self.elder2).status_code, 404)
+            ticket = self.call("U-care", "POST", f"medicines/{med}/ask", {"lang": "id"}).get_json()["receipt"]
+            self.say(ticket["text"])
+            self.assertIn("Tulis pertanyaan", self.replies[-1].text)
+            self.say("Apa efek sampingnya?")
+            self.assertEqual(asked, [("有副作用嗎？", 5)])
+            who, answer = self.pushed[-1]
+            self.assertEqual(who, "U-care")
+            self.assertTrue(answer.startswith("Bisa pusing"))
+            self.assertIn("可能頭暈", answer)
+            # 群組裡的對話不能被當成提問。
+            self.say("hello", source="group")
+            self.assertEqual(len(asked), 1)
+            # 換患者後不能再用舊的藥回答。
+            self.call("U-care", "POST", "select", {}, p=self.elder2)
+            self.say("Boleh diminum malam?")
+            self.assertEqual(len(asked), 1)
+            self.assertIn("Pasien yang dipilih sudah berubah", self.replies[-1].text)
+
     def test_time_window_and_late_record(self):
         self.assertEqual(self.call("U-care", "POST", "today/dinner/given", {}).status_code, 400)
         today = self.call("U-care", "GET", "today").get_json()
