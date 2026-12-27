@@ -159,10 +159,10 @@
       }).join('') || `<div class="hero none"><h3 style="color:var(--ink)">${t('nopat')}</h3></div>`;
     },
     family() {
-      const list = view.all ? data.feed : data.feed.filter(x => x.notified);
+      const list = view.all ? data.feed : data.feed.filter(x => x.important);
       return `<div class="lbl">今天服藥</div><div class="list">${todayRows(data.today.slots, false) || '<div class="row">今天沒有要吃的藥</div>'}</div>
         <button class="pri" data-a="go" data-v="calendar">行事曆</button>
-        <div class="tabs"><button data-a="feed" data-v="" aria-pressed="${!view.all}">通知</button><button data-a="feed" data-v="all" aria-pressed="${!!view.all}">全部紀錄</button></div>
+        <div class="tabs"><button data-a="feed" data-v="" aria-pressed="${!view.all}">重要紀錄</button><button data-a="feed" data-v="all" aria-pressed="${!!view.all}">全部紀錄</button></div>
         ${list.map(x => `<article class="lg ${x.alert ? 'al' : ''}"><header><b>${esc(x.title)}</b><span>${esc(x.at)}</span></header><span class="ac">${esc(x.account)}</span>
           ${x.item ? `<span>${esc(x.item)}</span>` : ''}${x.before ? `<span>改前：<s>${esc(x.before)}</s></span>` : ''}${x.after ? `<span>${x.before ? '改後' : '內容'}：${esc(x.after)}</span>` : ''}
           ${x.restore ? `<button data-a="restore" data-v="${esc(x.restore)}">復原這個行程</button>` : ''}</article>`).join('') || '<p class="hint">目前沒有紀錄。</p>'}

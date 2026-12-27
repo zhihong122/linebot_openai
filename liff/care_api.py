@@ -174,6 +174,7 @@ def care_feed(svc, patient):
             "alert": row["action"] in {"report", "elder_report", "sos", "dose_refused"},
             "account": care_log.account(row["actor_role"], row["actor_name"]),
             "item": row["item"], "before": row["before"], "after": row["after"], "notified": row["notified"],
+            "important": row["notified"] or row["action"] in care_log.IMPORTANT,
             "at": row["at"].astimezone(svc.tz).strftime("%m/%d %H:%M"),
             "restore": row["target_id"] if restorable else None,
         })

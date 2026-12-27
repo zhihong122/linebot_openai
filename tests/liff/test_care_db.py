@@ -125,13 +125,15 @@ class CareFlow(unittest.TestCase):
         self.assertEqual([row[:2] for row in self.log()], [("dose_given", "Siti")])
         self.assertEqual(self.pushed, [])
 
-    def test_unset_restarts_reminders_and_tells_family_only(self):
+    def test_unset_restarts_reminders_and_is_only_recorded(self):
         self.call("U-elder", "POST", "today/lunch/taken", {}, base="elder")
         response = self.call("U-care", "POST", "today/lunch/unset", {})
         self.assertEqual(self.slot(response.get_json()["today"], "lunch")["state"], "now")
         self.assertEqual({r[0] for r in self.sql("SELECT status::text FROM medication_logs")}, {"scheduled"})
-        self.assertEqual({who for who, _ in self.pushed}, {"U-daughter", "U-son"})
-        self.assertIn("看護 Siti 的帳號", self.pushed[0][1])
+        self.assertEqual(self.pushed, [])
+        feed = self.call("U-daughter", "GET", "family").get_json()["feed"]
+        self.assertEqual((feed[0]["important"], feed[0]["notified"]), (True, False))
+        self.assertIn("看護 Siti 的帳號", feed[0]["account"])
         self.assertIn("長者 王秀英 的帳號", self.log()[-1][2])
         self.assertEqual(self.call("U-care", "POST", "today/lunch/unset", {}).status_code, 400)
 
@@ -142,7 +144,7 @@ class CareFlow(unittest.TestCase):
         response = self.call("U-elder", "POST", "today/lunch/unset", {}, base="elder")
         self.assertFalse(self.slot(response.get_json()["today"], "lunch")["taken"])
         self.assertEqual(self.log()[-1][:2], ("dose_unset", "王秀英"))
-        self.assertEqual({who for who, _ in self.pushed}, {"U-daughter", "U-son"})
+        self.assertEqual(self.pushed, [])
         self.assertEqual(self.call("U-elder", "POST", "today/lunch/unset", {}, base="elder").status_code, 400)
         self.call("U-care", "POST", "today/lunch/given", {})
         self.pushed.clear()
@@ -250,7 +252,7 @@ class CareFlow(unittest.TestCase):
         self.assertEqual(self.slot(today, "dinner")["state"], "next")
         self.call("U-care", "POST", "today/breakfast/given", {})
         self.assertEqual(self.log()[-1][0], "dose_late")
-        self.assertEqual(len(self.pushed), 2)
+        self.assertEqual(self.pushed, [])
 
     def test_refused_shows_until_given(self):
         response = self.call("U-care", "POST", "report", {"issues": ["refuse_service"], "text": "dia tidak mau", "slot": "lunch"})
@@ -326,7 +328,6 @@ class CareFlow(unittest.TestCase):
         self.assertEqual(self.pushed, [])
         moved = self.call("U-care", "PATCH", f"calendar/{event['id']}", {"title": "回診", "starts_at": f"{day}T14:00"})
         self.assertEqual(moved.get_json()["events"][0]["starts_at"], f"{day}T14:00")
-        self.assertEqual(len(self.pushed), 2)
         self.call("U-daughter", "PATCH", f"calendar/{event['id']}", {"title": "看診"})
         self.call("U-care", "DELETE", f"calendar/{event['id']}")
         self.assertEqual([(r[0], r[1]) for r in self.log()],
@@ -334,6 +335,8 @@ class CareFlow(unittest.TestCase):
         self.assertIn("09:30", self.log()[1][2]); self.assertIn("14:00", self.log()[1][3])
         feed = self.call("U-daughter", "GET", "family").get_json()["feed"]
         self.assertEqual(feed[0]["restore"], event["id"])
+        self.assertEqual([x["important"] for x in feed], [True, False, True, False])
+        self.assertEqual(self.pushed, [])
         self.assertEqual(self.call("U-care", "POST", f"calendar/{event['id']}/restore", {}).status_code, 403)
         feed = self.call("U-daughter", "POST", f"calendar/{event['id']}/restore", {}).get_json()["feed"]
         self.assertEqual([x["restore"] for x in feed if x["restore"]], [])
