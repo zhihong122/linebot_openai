@@ -22,8 +22,10 @@ ACTIONS = {
     "report": "看護異常回報",
     "sos": "緊急 SOS",
 }
-# 這些動作會立即私訊家屬；其他只留紀錄。
-TELL = {"dose_late", "dose_unset", "dose_refused", "calendar_move", "calendar_delete", "medication_stop", "report", "sos"}
+# 只有這些動作會立即私訊家屬，其他只留紀錄（LINE 推播有每月則數上限）。
+TELL = {"dose_refused", "medication_stop", "report", "sos"}
+# 家屬頁「重要紀錄」分頁：不一定有私訊，但家屬應該看得到。
+IMPORTANT = TELL | {"dose_late", "dose_unset", "calendar_move", "calendar_delete"}
 
 DDL = """
 CREATE TABLE IF NOT EXISTS care_change_log (

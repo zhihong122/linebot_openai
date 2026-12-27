@@ -1,7 +1,8 @@
 """Medication reminders. All timestamps passed by callers are aware.
 
-長者本人的提醒可以自己關（muted）；滿 30 分鐘未回報會另外提醒受指派的看護；滿 60 分鐘的通知一律送給所有已綁定家屬
-和受指派看護，長者端不能關。排程每輪會替所有長者建立設定列。
+服藥時間到：有看護時只提醒看護，沒有看護才提醒長者（節省 LINE 推播則數）。滿 30 分鐘未登記：通知長者、看護和
+所有已綁定家屬，之後不再推播。長者可以關掉本人的提醒（muted），家屬和看護的通知不能關。
+本月額度快用完時先停「服藥時間到」的提醒，留給 30 分鐘的通知。排程每輪會替所有長者建立設定列。
 """
 import hashlib
 import os
@@ -35,6 +36,12 @@ CONTACTS = """
     SELECT 1 FROM caregiver_patient_assignments c WHERE c.is_active
     AND c.elder_user_id::text=%(owner)s AND c.caregiver_user_id=a.id)))
 """
+CARE0 = {
+    "en": "[Medicine time] {name}, medicine at {stamp}.\nPlease record it after giving it.",
+    "id": "[Waktunya minum obat] {name}, obat pukul {stamp}.\nSetelah diberikan, mohon dicatat.",
+    "vi": "[Đến giờ uống thuốc] {name}, thuốc lúc {stamp}.\nSau khi cho uống, hãy ghi lại.",
+    "zh": "【服藥時間】{name} {stamp} 的藥。\n給藥後請登記。",
+}
 CARE30 = {
     "en": "[No record yet] {name}, medicine at {stamp}.\nPlease check. If it was already given, record it and do not give it again.",
     "id": "[Belum tercatat] {name}, obat pukul {stamp}.\nMohon diperiksa. Jika sudah diberikan, catat dan jangan berikan lagi.",
@@ -70,7 +77,7 @@ def contacts(cur, owner):
 
 
 MUTED = "ALTER TABLE med_reminder_settings ADD COLUMN IF NOT EXISTS muted boolean NOT NULL DEFAULT false"
-ALWAYS = "未回報滿 60 分鐘，會通知所有已綁定的家屬和受指派的看護（只含姓名和服藥時段）。這是安全機制，長者端不能關閉。看護會在滿 30 分鐘時先收到一次提醒。"
+ALWAYS = "未回報滿 30 分鐘，會通知所有已綁定的家屬和受指派的看護（只含姓名和服藥時段）。這是安全機制，長者端不能關閉。"
 
 
 def ensure(cur):
@@ -90,8 +97,8 @@ def enroll(cur, now):
                 + OWNER + " ON CONFLICT(patient) DO NOTHING", (now,))
 
 
-def caregiver_reminders(cur, owner, patient, name, due):
-    """滿 30 分鐘未回報：提醒受指派的看護，用看護自己的語言，不寫藥名。"""
+def caregiver_reminders(cur, owner, patient, name, due, stage, texts):
+    """提醒受指派的看護，用看護自己的語言，不寫藥名。"""
     from liff.care_api import care_language, care_url
     active = contacts(cur, owner)
     if not active:
@@ -102,8 +109,8 @@ def caregiver_reminders(cur, owner, patient, name, due):
     link = care_url("today", patient)
     jobs = []
     for uid, code in cur.fetchall():
-        text = CARE30[care_language(code)].format(name=name[:40], stamp=due.astimezone(TZ).strftime("%m/%d %H:%M"))
-        jobs.append(("care30", uid, active[uid], {"type": "text", "text": text + (f"\n{link}" if link else "")}))
+        text = texts[care_language(code)].format(name=name[:40], stamp=due.astimezone(TZ).strftime("%m/%d %H:%M"))
+        jobs.append((stage, uid, active[uid], {"type": "text", "text": text + (f"\n{link}" if link else "")}))
     return jobs
 
 
@@ -148,7 +155,7 @@ def settings(cur, line, command, now, data=None, *, person=None):
         return "已關閉您本人的服藥提醒。" + ALWAYS, []
     if command == "開啟服藥提醒":
         set_muted(cur, patient, owner, now, False)
-        return "已開啟您本人的服藥提醒。排程運作時，滿 30 分鐘未回報會再提醒一次。\n" + ALWAYS, []
+        return "已開啟您本人的服藥提醒。排程運作時，滿 30 分鐘未回報會提醒您；沒有看護時，服藥時間到也會提醒。\n" + ALWAYS, []
     if command in {"通知對象", "開啟未回報通知", "關閉未回報通知"}:
         return ALWAYS + "\n" + who + "\n家屬或看護有異動時，由家屬端處理綁定。", []
     return f"本人提醒：{'關閉' if muted else '開啟'}。\n" + ALWAYS + "\n" + who, []
@@ -383,15 +390,19 @@ def targets(cur, token, now):
     stamp = due.astimezone(TZ).strftime("%m/%d %H:%M")
     if age >= 90:
         return []
-    if age >= 60:
+    cur.execute("SELECT patient FROM med_reminder_slots WHERE token=%s", (token,))
+    overdue = age >= 30
+    care = [job for job in caregiver_reminders(cur, owner, cur.fetchone()[0], name, due,
+                                               *(("care30", CARE30) if overdue else ("care0", CARE0)))
+            if job[2] != line]
+    if overdue:
         msg = {"type": "text", "text": f"【服藥尚未回報】{name[:40]} {stamp} 尚未確認，"
                "請協助核對。未回報不代表漏服。"}
-        return [("contact", uid, dest, msg) for uid, dest in contacts(cur, owner).items()
-                if dest != line]
-    care = []
-    if age >= 30:
-        cur.execute("SELECT patient FROM med_reminder_slots WHERE token=%s", (token,))
-        care = [job for job in caregiver_reminders(cur, owner, cur.fetchone()[0], name, due) if job[2] != line]
+        helpers = {job[1] for job in care}
+        care += [("contact", uid, dest, msg) for uid, dest in contacts(cur, owner).items()
+                 if dest != line and uid not in helpers]
+    elif care:
+        return care
     if muted:
         return care
     cur.execute("SELECT snoozed_until FROM med_reminder_slots WHERE token=%s", (token,))
@@ -420,9 +431,27 @@ def push(dest, message, key):
         response.status_code == 409 and bool(response.headers.get("x-line-accepted-request-id")))
 
 
-def run(db, send=push, clock=lambda: datetime.now(TZ)):
+def quota_low():
+    """本月剩餘的免費則數低於保留量。查不到額度時當作足夠，提醒照送。"""
+    try:
+        reserve = int(os.getenv("LINE_QUOTA_RESERVE") or 40)
+        def get(path):
+            response = requests.get("https://api.line.me/v2/bot/message/"+path, timeout=(3, 8),
+                                    headers={"Authorization": "Bearer "+os.environ["CHANNEL_ACCESS_TOKEN"]})
+            response.raise_for_status()
+            return response.json()
+        quota = get("quota")
+        if quota.get("type") != "limited":
+            return False
+        return quota["value"]-get("quota/consumption")["totalUsage"] < reserve
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return False
+
+
+def run(db, send=push, clock=lambda: datetime.now(TZ), low=lambda: False):
     # Persist the retry key BEFORE network I/O. Concurrent workers serialize per patient.
-    stats = dict(accepted=0, failed=0)
+    stats = dict(accepted=0, failed=0, held=0)
+    held = None  # 每輪最多查一次額度
     with db.cursor() as cur:
         with db:
             ensure(cur)
@@ -451,6 +480,11 @@ def run(db, send=push, clock=lambda: datetime.now(TZ)):
                     current = {(s, u): (dest, msg) for s, u, dest, msg in targets(cur, token, clock())}
                     if (stage, uid) not in current:
                         continue
+                    if stage in {"first", "care0"}:
+                        held = low() if held is None else held
+                        if held:
+                            stats["held"] += 1
+                            continue
                     cur.execute("""UPDATE med_reminder_delivery SET attempts=attempts+1
                         WHERE slot=%s AND stage=%s AND recipient=%s AND accepted_at IS NULL
                         AND attempts<3 RETURNING retry_key::text""", (token, stage, uid))
@@ -484,7 +518,7 @@ def main():
     if not os.getenv("CHANNEL_ACCESS_TOKEN"):
         raise RuntimeError("Missing CHANNEL_ACCESS_TOKEN")
     with closing(psycopg2.connect(os.environ["DATABASE_URL"], connect_timeout=10)) as db:
-        result = run(db)
+        result = run(db, low=quota_low)
     print(result)
     return int(bool(result["failed"]))
 

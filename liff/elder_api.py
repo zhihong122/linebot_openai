@@ -348,7 +348,7 @@ def register_liff(app, svc):
     @app.route("/liff/api/elder/today/<slot>/unset", methods=["POST"], endpoint="liff_elder_unset")
     @api
     def elder_unset(line_user_id, patient, body, slot):
-        """「其實還沒吃」：只能改本人登記的，會留紀錄並通知家屬。"""
+        """「其實還沒吃」：只能改本人登記的，會留紀錄給家屬看。"""
         if slot not in SLOTS:
             raise ApiError("服藥時段不正確")
         current = next(item for item in today_payload(svc, patient)["slots"] if item["slot"] == slot)
@@ -442,10 +442,10 @@ def register_liff(app, svc):
         result = {"reminders": state}
         if change and "enabled" in change and state.get("available"):
             if change["enabled"]:
-                text = "已開啟您本人的服藥提醒。滿 30 分鐘未回報會再提醒一次。"
+                text = "已開啟您本人的服藥提醒。滿 30 分鐘未回報會提醒您。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：開啟", "text", text)
             else:
-                text = "已關閉您本人的服藥提醒。未回報滿 60 分鐘，家屬和看護仍會收到通知；看護在 30 分鐘時會先收到提醒。"
+                text = "已關閉您本人的服藥提醒。未回報滿 30 分鐘，家屬和看護仍會收到通知。"
                 result["receipt"] = receipt(line_user_id, "服藥提醒：關閉", "text", text)
         return result
 

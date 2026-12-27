@@ -34,7 +34,7 @@
 
 1. **LINE Developers → LINE Login channel → LIFF**（長照用藥Bot_LIFF）
    - Endpoint URL：`https://<LIFF 子網域>/liff`
-   - Size：Full
+   - Size：Tall（第二檔，不用 Full。長者、看護、家屬共用這個 LIFF，設一次全部生效）
    - Scopes：`openid`、`chat_message.write`。`chat_message.write` 給 `liff.sendMessages` 用；沒開的話操作照樣會存，只是聊天室不會出現紀錄。
    - 記下 LIFF ID，以及這個 LINE Login channel 的 Channel ID。
 2. **Cloudflare DNS**：子網域用 CNAME 指到 Render 服務。先在 Render 的 Settings → Custom Domains 加上這個子網域，Render 會顯示要填的目標。如果 Cloudflare 開了 proxy（橘色雲），SSL/TLS 模式要設成 Full (strict)。

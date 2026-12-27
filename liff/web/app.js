@@ -179,7 +179,7 @@
     const drugs = s => `<ul class="dl">${s.items.map(x => `<li class="${x.status === 'taken' ? 'y' : ''}"><b>${esc(x.name)}</b><span>${esc(x.dose)}${doseHelp(x.dose) ? `<small>${esc(doseHelp(x.dose))}</small>` : ''}${x.relation ? `<small>${esc(relation(x.relation))}</small>` : ''}</span></li>`).join('')}</ul>`;
     // 只能改自己登記的；看護登記的要請看護或家屬改，避免以為沒吃又吃一次。
     const unsetBox = s => !s.can_unset ? (s.items.some(x => x.by_caregiver) ? `<p class="keep">${t('這是看護登記的，請不要再吃一次。有錯請告訴看護或家屬。')}</p>` : '')
-      : askUnset === s.slot ? `<div class="warn"><b>${t('確定還沒吃嗎？改了會通知家屬。')}</b><div class="two"><button class="sec" data-ask-unset="">${t('取消')}</button><button class="go red sm" data-unset="${esc(s.slot)}">${t('對，還沒吃')}</button></div></div>`
+      : askUnset === s.slot ? `<div class="warn"><b>${t('確定還沒吃嗎？家屬看得到這次修改。')}</b><div class="two"><button class="sec" data-ask-unset="">${t('取消')}</button><button class="go red sm" data-unset="${esc(s.slot)}">${t('對，還沒吃')}</button></div></div>`
       : `<button class="sec" data-ask-unset="${esc(s.slot)}">${t('其實還沒吃')}</button>`;
     const draw = () => {
       const slots = data.slots.filter(s => s.items.length);
@@ -231,7 +231,7 @@
       busy(button, true);
       try {
         const r = await api('POST', `today/${slot}/unset`);
-        data = r.today; openSlot = null; askUnset = null; toast('已改回還沒吃，並通知家屬');
+        data = r.today; openSlot = null; askUnset = null; toast('已改回還沒吃');
         window.scrollTo(0, 0); draw();
       } catch (e) { toast(e.message); busy(button, false); }
     };
@@ -277,8 +277,8 @@
       let remind;
       if (!rem || !rem.available) remind = `<div class="hint">${esc(tMsg(rem ? rem.message : '暫時無法讀取提醒設定'))}</div>`;
       else if (!rem.enabled) remind = `<div class="hint">${t('你目前不會收到服藥提醒。')}</div><button class="go sm" id="remOn">${t('開啟我的提醒')}</button>`;
-      else if (offConfirm) remind = `<div class="warn">${t('關閉後只停止你自己的提醒。未回報滿 30 分鐘仍會提醒看護，滿 60 分鐘會通知家屬和看護。')}<div class="two"><button class="sec" id="offNo">${t('取消')}</button><button class="go red sm" id="offYes">${t('確認關閉')}</button></div></div>`;
-      else remind = `<div class="hint">${t('滿 30 分鐘未回報會再提醒你一次。')}${rem.worker ? '<br>' + esc(tMsg(rem.worker)) : ''}</div><button class="sec" id="remOff">${t('關閉我的提醒')}</button>`;
+      else if (offConfirm) remind = `<div class="warn">${t('關閉後只停止你自己的提醒。未回報滿 30 分鐘，家屬和看護仍會收到通知。')}<div class="two"><button class="sec" id="offNo">${t('取消')}</button><button class="go red sm" id="offYes">${t('確認關閉')}</button></div></div>`;
+      else remind = `<div class="hint">${t('滿 30 分鐘未回報會提醒你。')}${rem.worker ? '<br>' + esc(tMsg(rem.worker)) : ''}</div><button class="sec" id="remOff">${t('關閉我的提醒')}</button>`;
       const current = meds.current.filter(d => !d.upcoming);
       const stop = current.map(d => stopId === d.id
         ? `<div class="warn"><b>${t('{name}：為什麼要停用？', {name: esc(d.name)})}</b><div class="chips">${REASONS.map(r => `<button data-reason="${esc(r)}" aria-pressed="${reason === r}">${t(r)}</button>`).join('')}</div>
@@ -291,7 +291,7 @@
         : `<button class="sec" id="stopFold">${t('要停用某一顆藥')} ▾</button>`;
       // 家屬和看護一律通知，長者端只顯示、不能改。
       const notified = rem && rem.available && rem.notified && rem.notified.length
-        ? `<div class="hint">${t('未回報 60 分鐘會通知：')}<b>${rem.notified.map(esc).join(zh() ? '、' : ', ')}</b></div>` : '';
+        ? `<div class="hint">${t('未回報 30 分鐘會通知：')}<b>${rem.notified.map(esc).join(zh() ? '、' : ', ')}</b></div>` : '';
       return h('mm_0', '服藥時間') + (times || `<div class="hint">${t('今天沒有服藥排程。')}</div>`) + `<div class="note">${t('未回報不代表漏服。')}</div>` +
         '<hr>' + h(rem && rem.enabled ? 'mm_1' : 'mm_2', rem && rem.enabled ? '我的服藥提醒：開啟中' : '我的服藥提醒：已關閉') + remind +
         notified + '<hr>' + h('mm_3', '停用藥物') + stopBox;

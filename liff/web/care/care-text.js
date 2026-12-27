@@ -20,7 +20,7 @@ window.CARE_TEXT = {
   "again2": ["Do not give it again.", "Jangan berikan lagi.", "Đừng cho uống lần nữa.", "請不要重複服藥。"],
   "stop": ["Reminders for this dose have stopped.", "Pengingat untuk dosis ini sudah berhenti.", "Đã dừng nhắc cho lần uống này.", "這次的服藥提醒已停止。"],
   "nott": ["It was not taken yet", "Ternyata belum diminum", "Thật ra chưa uống", "其實還沒吃"],
-  "sureu": ["Not taken yet? This record will be undone and the family will be told.", "Belum diminum? Catatan ini akan dibatalkan dan keluarga akan diberi tahu.", "Chưa uống? Ghi nhận này sẽ được hủy và gia đình sẽ được báo.", "確定還沒吃嗎？這筆紀錄會改回來，家屬也會收到通知。"],
+  "sureu": ["Not taken yet? This record will be undone. The family can see the change.", "Belum diminum? Catatan ini akan dibatalkan. Keluarga dapat melihat perubahannya.", "Chưa uống? Ghi nhận này sẽ được hủy. Gia đình xem được thay đổi này.", "確定還沒吃嗎？這筆紀錄會改回來，家屬看得到這次修改。"],
   "yesu": ["Yes, not taken", "Ya, belum diminum", "Đúng, chưa uống", "對，還沒吃"],
   "nothing": ["No medicine to give now", "Tidak ada obat untuk sekarang", "Bây giờ không có thuốc", "現在沒有要給的藥"],
   "next": ["Next: {s} {t}", "Berikutnya: {s} {t}", "Tiếp theo: {s} {t}", "下一次：{s} {t}"],
@@ -69,7 +69,7 @@ window.CARE_TEXT = {
   "save": ["Save", "Simpan", "Lưu", "儲存"],
   "cancel": ["Cancel", "Batal", "Hủy", "取消"],
   "bad": ["Choose a date and time that has not passed.", "Pilih tanggal dan jam yang belum lewat.", "Hãy chọn ngày giờ chưa qua.", "請選還沒過的日期和時間。"],
-  "sure": ["Delete this date? The family will be told.", "Hapus jadwal ini? Keluarga akan diberi tahu.", "Xóa lịch này? Gia đình sẽ được báo.", "要刪除這個行程嗎？家屬會收到通知。"],
+  "sure": ["Delete this date? The family can see the change.", "Hapus jadwal ini? Keluarga dapat melihat perubahannya.", "Xóa lịch này? Gia đình xem được thay đổi này.", "要刪除這個行程嗎？家屬看得到這次修改。"],
   "yes": ["Yes, delete", "Ya, hapus", "Có, xóa", "確定刪除"],
   "no": ["No, keep it", "Tidak, jangan hapus", "Không, giữ lại", "不刪除"],
   "lastby": ["Last changed: {w}, {t}", "Terakhir diubah: {w}, {t}", "Sửa lần cuối: {w}, {t}", "最後修改：{w}，{t}"],
@@ -78,7 +78,7 @@ window.CARE_TEXT = {
   "edit": ["Change", "Ubah", "Sửa", "修改"],
   "del": ["Delete", "Hapus", "Xóa", "刪除"],
   "late2": ["It was given earlier. Record it now", "Sudah diberikan tadi. Catat sekarang", "Đã cho uống trước đó. Ghi lại ngay", "之前已給藥，現在補登"],
-  "lateh": ["Only record medicine that was already given. The family will be told.", "Hanya catat obat yang sudah diberikan. Keluarga akan diberi tahu.", "Chỉ ghi thuốc đã cho uống. Gia đình sẽ được báo.", "只補登已經給過的藥。家屬會收到通知。"],
+  "lateh": ["Only record medicine that was already given. The family can see this record.", "Hanya catat obat yang sudah diberikan. Keluarga dapat melihat catatan ini.", "Chỉ ghi thuốc đã cho uống. Gia đình xem được ghi nhận này.", "只補登已經給過的藥。家屬看得到這筆紀錄。"],
   "s0": ["Morning", "Pagi", "Sáng", "早上"],
   "s1": ["Noon", "Siang", "Trưa", "中午"],
   "s2": ["Evening", "Malam", "Tối", "晚上"],
@@ -102,5 +102,5 @@ window.CARE_TEXT = {
   "nopat": ["No patient has been assigned to you. Please ask the family.", "Belum ada pasien untuk Anda. Silakan tanya keluarga.", "Chưa có bệnh nhân nào được giao cho bạn. Hãy hỏi gia đình.", "還沒有指派患者給您，請聯絡家屬。"],
   "reload": ["Reload", "Muat ulang", "Tải lại", "重新載入"],
   "saved": ["Saved", "Tersimpan", "Đã lưu", "已儲存"],
-  "deleted": ["Deleted. The family was told.", "Dihapus. Keluarga sudah diberi tahu.", "Đã xóa. Gia đình đã được báo.", "已刪除，並通知家屬"]
+  "deleted": ["Deleted. The family can see this.", "Dihapus. Keluarga dapat melihatnya.", "Đã xóa. Gia đình xem được thay đổi này.", "已刪除，家屬看得到紀錄"]
 };

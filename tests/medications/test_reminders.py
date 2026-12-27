@@ -21,6 +21,21 @@ class PushTests(unittest.TestCase):
         self.assertTrue(r.push("fake", {}, "key"))
         self.assertEqual(post.call_args.kwargs["headers"]["X-Line-Retry-Key"], "key")
 
+    @patch("medications.reminders.requests.get")
+    @patch.dict(os.environ, CHANNEL_ACCESS_TOKEN="test", LINE_QUOTA_RESERVE="40")
+    def test_quota(self, get):
+        def answer(kind, value, used):
+            get.side_effect = lambda url, **_: unittest.mock.Mock(
+                json=lambda: {"totalUsage": used} if url.endswith("consumption") else {"type": kind, "value": value})
+        answer("limited", 200, 160)
+        self.assertFalse(r.quota_low())
+        answer("limited", 200, 161)
+        self.assertTrue(r.quota_low())
+        answer("none", None, 9999)
+        self.assertFalse(r.quota_low())
+        get.side_effect = r.requests.ConnectionError()
+        self.assertFalse(r.quota_low())
+
 
 @unittest.skipUnless(os.getenv("MED_TEST_DSN"), "Set MED_TEST_DSN to a disposable PostgreSQL database")
 class Flow(unittest.TestCase):
@@ -82,6 +97,10 @@ class Flow(unittest.TestCase):
         return r.run(self.db, lambda *args: self.sent.append(args) or ok,
                      lambda: self.now+timedelta(minutes=minutes))
 
+    def no_caregiver(self):
+        """沒有看護時，服藥時間到才會提醒長者。"""
+        self.sql("UPDATE caregiver_patient_assignments SET is_active=false")
+
     def button(self, n=0):
         return parse_qs(self.sent[0][1]["quickReply"]["items"][n]["action"]["data"])
 
@@ -90,6 +109,7 @@ class Flow(unittest.TestCase):
             return r.action(self.cur, who, data, self.now+timedelta(minutes=minutes))
 
     def test_exact_slot_and_owner(self):
+        self.no_caregiver()
         self.tick(-1)
         self.assertFalse(self.sent)
         self.tick(0)
@@ -107,14 +127,16 @@ class Flow(unittest.TestCase):
         self.tick(30)
         self.sql("SELECT schedule_id,status FROM medication_logs ORDER BY 1")
         self.assertEqual(self.cur.fetchall(), [(1,"taken"),(2,"taken"),(4,"scheduled")])
-        self.assertEqual(len(self.sent), 2)
+        # 23:45 已確認，不再提醒也不通知家屬；另一則是 23:55 的首次提醒。
+        self.assertEqual([x[0] for x in self.sent], ["E", "E"])
 
     def test_repeat_and_contacts_across_midnight(self):
         self.sql("DELETE FROM medication_schedules WHERE id=4")
         for n in (0, 29, 30, 35, 59, 60, 65, 95):
             self.tick(n)
-        # 30 分鐘：長者第二次＋看護；60 分鐘：家屬＋看護。
-        self.assertEqual(sorted(x[0] for x in self.sent), ["C","C","E","E","F"])
+        # 0 分鐘：只有看護；30 分鐘：長者、看護、家屬各一次；之後不再送。
+        self.assertEqual(self.sent[0][0], "C")
+        self.assertEqual(sorted(x[0] for x in self.sent[1:]), ["C","E","F"])
         self.sql("SELECT DISTINCT status FROM medication_logs")
         self.assertEqual(self.cur.fetchall(), [("scheduled",)])
 
@@ -126,17 +148,46 @@ class Flow(unittest.TestCase):
         self.tick(60)
         self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["X"])
 
+    def test_nothing_after_the_30_minute_notice(self):
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        self.tick(30)
+        count = len(self.sent)
+        for n in (45, 60, 75, 89, 90):
+            self.tick(n)
+        self.assertEqual((count, len(self.sent)), (3, 3))
+
+    def test_low_quota_keeps_only_the_30_minute_notice(self):
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        checks = []
+        def tick(n, low):
+            return r.run(self.db, lambda *args: self.sent.append(args) or True,
+                         lambda: self.now+timedelta(minutes=n), lambda: checks.append(n) or low)
+        self.assertEqual(tick(0, True)["held"], 1)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(tick(30, True)["held"], 0)
+        self.assertEqual(sorted(x[0] for x in self.sent), ["C", "E", "F"])
+        self.assertEqual(checks, [0])
+
+    def test_held_reminder_is_sent_when_quota_returns(self):
+        self.sql("DELETE FROM medication_schedules WHERE id=4")
+        send = lambda *args: self.sent.append(args) or True
+        for n, low in ((0, True), (5, False), (10, False)):
+            r.run(self.db, send, lambda: self.now+timedelta(minutes=n), lambda: low)
+        self.assertEqual([x[0] for x in self.sent], ["C"])
+
     def test_retry_and_disable(self):
+        self.no_caregiver()
         self.assertEqual(self.tick(0, False)["failed"], 1)
         self.tick(5)
         self.assertEqual(self.sent[0][2], self.sent[1][2])
         self.setting("關閉服藥提醒")
         self.tick(30)
-        self.assertEqual([x[0] for x in self.sent], ["E", "E", "C"])
+        self.assertEqual([x[0] for x in self.sent], ["E", "E", "F"])
         # 本人提醒關了，舊的按鈕仍可用來回報。
         self.assertIn("・A", self.click(self.button())[0])
 
     def test_snooze(self):
+        self.no_caregiver()
         self.sql("DELETE FROM medication_schedules WHERE id=4")
         self.tick(0)
         self.click(self.button(1))
@@ -144,20 +195,22 @@ class Flow(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         for n in (11,30,60):
             self.tick(n)
-        self.assertEqual(sorted(x[0] for x in self.sent), ["C", "C", "E", "E", "F"])
+        self.assertEqual(sorted(x[0] for x in self.sent), ["E", "E", "F"])
 
-    def test_caregiver_reminded_at_30_in_own_language(self):
+    def test_caregiver_reminded_in_own_language(self):
         self.sql("DELETE FROM medication_schedules WHERE id=4")
         with patch.dict(os.environ, {"LIFF_ID": "1-test"}):
+            self.tick(0)
             self.tick(29)
-            self.assertNotIn("C", [x[0] for x in self.sent])
+            self.assertEqual([x[0] for x in self.sent], ["C"])
             self.tick(30)
             self.tick(35)
         texts = [x[1]["text"] for x in self.sent if x[0] == "C"]
-        self.assertEqual(len(texts), 1)
-        self.assertIn("jangan berikan lagi", texts[0])
-        self.assertIn("/care/today?p=7", texts[0])
-        self.assertNotIn("F", [x[0] for x in self.sent])
+        self.assertEqual(len(texts), 2)
+        self.assertIn("mohon dicatat", texts[0])
+        self.assertIn("jangan berikan lagi", texts[1])
+        for text in texts:
+            self.assertIn("/care/today?p=7", text)
 
     def test_no_later_reminder_once_recorded(self):
         self.sql("DELETE FROM medication_schedules WHERE id=4")
@@ -165,15 +218,16 @@ class Flow(unittest.TestCase):
         self.sql("UPDATE medication_logs SET status='taken', reported_by=3")
         for n in (30, 60):
             self.tick(n)
-        self.assertEqual([x[0] for x in self.sent], ["E"])
+        self.assertEqual([x[0] for x in self.sent], ["C"])
 
     def test_caregiver_reminded_even_if_elder_muted_or_snoozed(self):
         self.sql("DELETE FROM medication_schedules WHERE id=4")
         self.setting("關閉服藥提醒")
         self.tick(30)
-        self.assertEqual([x[0] for x in self.sent], ["C"])
+        self.assertEqual(sorted(x[0] for x in self.sent), ["C", "F"])
 
     def test_stale_confirmation(self):
+        self.no_caregiver()
         self.tick(0)
         data = parse_qs(self.click(self.button())[1][0][1])
         self.sql("UPDATE medications SET is_active=false WHERE id=1")
@@ -202,14 +256,15 @@ class Flow(unittest.TestCase):
     def test_disable_requires_confirmation(self):
         _, buttons = self.setting("確認關閉")
         self.assertEqual(buttons[0][1], "action=med_disable_yes")
+        self.no_caregiver()
         self.tick(0)
         self.assertEqual(len(self.sent), 1)
         self.setting("關閉服藥提醒")
         self.tick(30)
-        self.assertEqual([x[0] for x in self.sent], ["E", "C"])
+        self.assertEqual([x[0] for x in self.sent], ["E", "F"])
         self.tick(60)
-        # 23:45 的 30、60 分鐘各一次，加上 23:55 的 30 分鐘提醒。
-        self.assertEqual(sorted(x[0] for x in self.sent if x[0] != "E"), ["C", "C", "C", "F"])
+        # 23:45 和 23:55 各在滿 30 分鐘時通知家屬一次。
+        self.assertEqual([x[0] for x in self.sent], ["E", "F", "F"])
 
     def test_resolved_owner(self):
         person = dict(user_id=1, patient_id=7)

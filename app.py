@@ -2447,7 +2447,9 @@ def patient_display_name(patient_id):
 
 
 def tell_family_change(patient_id, actor_user_id, action, *, item=None, before=None, after=None):
-    """重要修改立即私訊家屬。通知失敗不影響已完成的修改。"""
+    """care_log.TELL 裡的動作立即私訊家屬，其他只留紀錄。通知失敗不影響已完成的修改。"""
+    if action not in care_log.TELL:
+        return 0
     try:
         connection = get_db_connection()
         try:
