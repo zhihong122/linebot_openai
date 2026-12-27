@@ -83,8 +83,32 @@ class Timeline(unittest.TestCase):
         self.assertEqual(row["spo2_after_min"], 93)
         self.assertEqual([s["type"] for s in row["symptoms"]], ["頭暈"])
         self.assertEqual(row["pressures"][0]["systolic"], 100)
-        self.assertEqual(len(report["missed"]), 1)
-        self.assertEqual(len(report["unreported"]), 1)
+        # 08:00 有登記、20:00 漏服、隔天 04:00 沒有紀錄；同時段兩種藥只算一次。
+        self.assertEqual((report["registered"], report["expected"]), (1, 3))
+        cells = {(day.day, row["slot"]): mark for row in report["grid"]["rows"]
+                 for day, mark in zip(report["grid"]["days"], row["cells"]) if mark}
+        self.assertEqual(cells, {(15, "breakfast"): "given", (15, "dinner"): "missed", (16, "breakfast"): "none"})
+
+    def test_refusals_are_not_symptoms(self):
+        t0, data = self.data()
+        data["symptoms"].append({"at": t0 + timedelta(hours=2), "type": "拒絕服藥", "severity": "moderate", "description": "", "by": "看護 A"})
+        report = tl.build(data, t0 - timedelta(days=1), t0 + timedelta(days=1))
+        self.assertEqual([s["type"] for s in report["symptoms"]], ["頭暈"])
+        self.assertEqual([s["type"] for s in report["refusals"]], ["拒絕服藥"])
+        self.assertEqual([s["type"] for s in report["rows"][0]["symptoms"]], ["頭暈"])
+
+    def test_period_starts_at_taipei_midnight(self):
+        start, end = tl.period(7, NOW)
+        self.assertEqual((start.isoformat(), end), ("2026-12-10T00:00:00+08:00", NOW))
+
+    def test_pdf_has_chinese_text(self):
+        from Health_Adapter.timeline_pdf import render_pdf
+        t0, data = self.data()
+        for days in (1, 29):
+            body = render_pdf(tl.build(data, t0 - timedelta(days=days), t0 + timedelta(days=1)), NOW)
+            self.assertTrue(body.startswith(b"%PDF"))
+            self.assertIn(b"NotoSansTC", body)
+            self.assertLess(len(body), 400_000)
 
     def test_render_escapes(self):
         t0, data = self.data()
@@ -93,15 +117,16 @@ class Timeline(unittest.TestCase):
         self.assertNotIn("<b>王</b>", page)
         self.assertIn("&lt;b&gt;", page)
         self.assertIn("不代表藥物與症狀之間有因果關係", page)
-        self.assertIn("服藥紀錄（4 筆）", page)
+        self.assertIn("服藥登記：1／3 次", page)
         self.assertIn("漏服", page)
-        self.assertIn("未回報", page)
+        self.assertNotIn("下載 PDF", page)
 
     def test_empty(self):
         page = tl.render(tl.build({"name": "X", "doses": [], "symptoms": [], "measurements": {}},
                                   NOW - timedelta(days=7), NOW), NOW)
-        self.assertIn("沒有已回報的服藥紀錄", page)
-        self.assertIn("沒有服藥排程或回報紀錄", page)
+        self.assertIn("沒有已登記的服藥紀錄", page)
+        self.assertIn("沒有服藥排程或登記紀錄", page)
+        self.assertIn("這段期間沒有心率資料", page)
 
 
 class GoogleNormalizers(unittest.TestCase):
@@ -136,15 +161,17 @@ class Database(unittest.TestCase):
         with db, db.cursor() as cur:
             cur.execute(f"""
             CREATE SCHEMA {self.schema}; SET search_path TO {self.schema};
-            CREATE TABLE app_users(id uuid primary key, display_name text, is_active boolean default true);
+            CREATE TABLE roles(id int primary key, code text);
+            CREATE TABLE app_users(id uuid primary key, display_name text, is_active boolean default true, role_id int);
+            CREATE TABLE medication_schedules(id uuid primary key, meal_slot text);
             CREATE TABLE patients(id uuid primary key, linked_user_id uuid references app_users(id),
                 full_name text, is_active boolean default true, updated_at timestamptz,
                 health_api_key text);
             CREATE TABLE medications(id uuid primary key, medication_name text);
             CREATE TABLE medication_logs(id serial primary key, patient_id uuid, medication_id uuid,
-                scheduled_at timestamptz, taken_at timestamptz, status text);
+                scheduled_at timestamptz, taken_at timestamptz, status text, schedule_id uuid, reported_by uuid);
             CREATE TABLE abnormal_reports(id serial primary key, patient_id uuid, report_type text,
-                severity text, description text, occurred_at timestamptz, is_active boolean default true);
+                severity text, description text, occurred_at timestamptz, is_active boolean default true, reported_by uuid);
             """)
             self.user, self.patient, self.med = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
             cur.execute("INSERT INTO app_users VALUES (%s,'長者A')", (self.user,))
@@ -258,7 +285,8 @@ class Database(unittest.TestCase):
                 for metric, value in [("HKQuantityTypeIdentifierBloodPressureSystolic", 128),
                                       ("HKQuantityTypeIdentifierBloodPressureDiastolic", 82)]])
             token = tl.create_link(cur, self.patient, self.user)
-            expired = tl.create_link(cur, self.patient, self.user, hours=-1)
+            expired = tl.create_link(cur, self.patient, self.user, hours=-1, pdf=True)
+            family = tl.create_link(cur, self.patient, self.user, days=30, pdf=True)
         db.close()
         client = self.app()
         page = client.get(f"/health/timeline/{token}")
@@ -269,6 +297,14 @@ class Database(unittest.TestCase):
         self.assertIn("128/82", text)
         self.assertEqual(client.get(f"/health/timeline/{expired}").status_code, 404)
         self.assertEqual(client.get("/health/timeline/short").status_code, 404)
+        # PDF 只有家屬的連結能下載。
+        for bad in (token, expired, "short"):
+            self.assertEqual(client.get(f"/health/timeline/{bad}/report.pdf").status_code, 404)
+        self.assertNotIn("report.pdf", text)
+        self.assertIn("report.pdf", client.get(f"/health/timeline/{family}").get_data(as_text=True))
+        pdf = client.get(f"/health/timeline/{family}/report.pdf")
+        self.assertEqual((pdf.status_code, pdf.headers["Content-Type"], pdf.headers["Cache-Control"]), (200, "application/pdf", "no-store"))
+        self.assertTrue(pdf.data.startswith(b"%PDF"))
 
     def test_google_sync_writes_measurements(self):
         from pathlib import Path

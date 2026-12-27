@@ -20,8 +20,10 @@ from .elder_api import (
     MAX_BODY, MAX_PHOTO, SLOTS, WEB_DIR, ApiError, _parse_local, _text,
     calendar_payload, liff_channel_id, liff_id, medications_payload, today_payload,
 )
+from .family_api import recent_reports, register_family
 
-PAGES = {"today", "history", "medicines", "photo", "report", "calendar", "patients", "family"}
+PAGES = {"today", "history", "medicines", "photo", "report", "calendar", "patients", "family",
+         "summary", "settings"}
 LANGS = ("en", "zh", "id", "vi")
 ISSUES = ("refuse_service", "body_discomfort", "vomiting", "missing_medication")
 GIVE_BEFORE = timedelta(minutes=60)
@@ -114,7 +116,7 @@ def with_cursor(svc, work, fallback=None):
 
 
 def care_history(svc, patient, days=7):
-    """最近 7 天（不含今天）每天每個時段：given、late、none。沒有紀錄不等於漏服。"""
+    """最近幾天（不含今天）每天每個時段：given、late、none。沒有紀錄不等於漏服。"""
     today = svc.now().date()
 
     def work(cursor):
@@ -157,6 +159,7 @@ def care_calendar(svc, patient):
             "role": last["role"], "name": last["name"],
             "at": last["at"].astimezone(svc.tz).strftime("%m/%d %H:%M"),
         } if last else None
+    data["elder_calendar"] = not svc.calendar_locked(patient["patient_id"])
     return data
 
 
@@ -251,7 +254,7 @@ def register_care(app, svc):
     def care_static(name):
         icon = name.startswith("icons/") and name.count("/") == 1 and name.endswith(".jpg") \
             and name[6:-4].replace("_", "").isalnum()
-        if name not in {"care.js", "care-text.js", "care.css"} and not icon:
+        if name not in {"care.js", "care-text.js", "care.css", "family.js"} and not icon:
             return "Not found", 404
         response = send_from_directory(WEB_DIR / "care", name, max_age=300)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -298,12 +301,12 @@ def register_care(app, svc):
 
     route("today", "today", today)
 
-    @api("caregiver")
+    @api("caregiver", "family")
     def given(actor, patient, _body, slot):
         current = next((item for item in care_today(svc, patient)["slots"] if item["slot"] == slot_name(slot)), None)
         if current and current["state"] == "next":
             raise ApiError("還沒到這個時段的服藥時間")
-        result = svc.mark_taken(patient, slot, actor["id"], by_caregiver=True)
+        result = svc.mark_taken(patient, slot, actor["id"], by_caregiver=True, who=care_log.ROLE_NAMES[actor["role"]])
         if result.get("late"):
             svc.tell(patient["patient_id"], actor["id"], "dose_late", item=svc.slot_label(slot),
                      after=f"已服藥（{result['taken_at'].strftime('%H:%M')} 補登）")
@@ -312,7 +315,7 @@ def register_care(app, svc):
 
     route("today/<slot>/given", "given", given, ("POST",))
 
-    @api("caregiver")
+    @api("caregiver", "family")
     def unset(actor, patient, _body, slot):
         before = svc.unset_taken(patient, slot_name(slot), actor["id"])
         svc.tell(patient["patient_id"], actor["id"], "dose_unset", item=svc.slot_label(slot),
@@ -323,7 +326,8 @@ def register_care(app, svc):
 
     @api("caregiver", "family")
     def history(_actor, patient, _body):
-        return {"days": care_history(svc, patient)}
+        days = 30 if request.args.get("days") == "30" else 7
+        return {"days": care_history(svc, patient, days)}
 
     route("history", "history", history)
 
@@ -432,6 +436,7 @@ def register_care(app, svc):
     def family(_actor, patient, _body):
         return {
             "today": care_today(svc, patient), "feed": care_feed(svc, patient),
+            "reports": recent_reports(svc, patient),
             "elder_calendar": not svc.calendar_locked(patient["patient_id"]),
         }
 
@@ -453,6 +458,8 @@ def register_care(app, svc):
         return {"elder_calendar": not svc.calendar_locked(patient["patient_id"]), "feed": care_feed(svc, patient)}
 
     route("elder-calendar", "permission", permission, ("POST",))
+
+    register_family(route, api, svc, with_cursor)
 
     # ---------- 拍藥袋 ----------
 

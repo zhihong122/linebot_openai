@@ -134,6 +134,8 @@ def today_payload(svc, patient):
             # 由看護的帳號登記時，讓長者知道不用再吃一次。
             "by_caregiver": item.get("status") == "taken"
             and reporters.get(str(item["schedule_id"]), ("",))[0] == "caregiver",
+            "by_family": item.get("status") == "taken"
+            and reporters.get(str(item["schedule_id"]), ("",))[0] == "family",
         } for item in items]
         slots.append({
             "slot": slot,
@@ -355,6 +357,8 @@ def register_liff(app, svc):
         if not current["can_unset"]:
             raise ApiError("這是看護登記的，請不要再吃一次。有錯請告訴看護或家屬。"
                            if any(item["by_caregiver"] for item in current["items"])
+                           else "這是家屬登記的，請不要再吃一次。有錯請告訴家屬。"
+                           if any(item["by_family"] for item in current["items"])
                            else "這個時段目前沒有已服藥紀錄")
         try:
             before = svc.unset_taken(patient, slot, patient["user_id"])

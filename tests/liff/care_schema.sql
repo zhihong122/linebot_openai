@@ -9,12 +9,14 @@ CREATE TABLE user_rich_menu_bindings(id serial primary key);
 CREATE TABLE operation_logs(id serial primary key);
 CREATE TABLE patients(id uuid primary key default gen_random_uuid(), linked_user_id uuid references app_users,
   full_name text, notes text, is_active boolean default true, created_at timestamptz default now(), updated_at timestamptz default now());
-CREATE TABLE families(id uuid primary key default gen_random_uuid(), is_active boolean default true);
-CREATE TABLE family_members(family_id uuid, user_id uuid, member_role text, is_active boolean default true);
+CREATE TABLE families(id uuid primary key default gen_random_uuid(), family_name text, created_by uuid, is_active boolean default true);
+CREATE TABLE family_members(family_id uuid, user_id uuid, member_role text, is_active boolean default true, is_admin boolean default false,
+  added_by uuid, removed_at timestamptz, created_at timestamptz default now(), updated_at timestamptz, unique(family_id,user_id));
 CREATE TABLE family_line_groups(family_id uuid, line_group_id text unique, bound_by uuid, is_active boolean default true, updated_at timestamptz);
-CREATE TABLE caregiver_patient_assignments(caregiver_user_id uuid, elder_user_id uuid, is_active boolean default true, created_at timestamptz default now());
+CREATE TABLE caregiver_patient_assignments(caregiver_user_id uuid, elder_user_id uuid, is_active boolean default true, created_at timestamptz default now(),
+  family_id uuid, assigned_by uuid, ended_at timestamptz, updated_at timestamptz, unique(family_id,caregiver_user_id,elder_user_id));
 CREATE TABLE emergency_contacts(patient_id uuid, contact_name text, relationship text, phone_number text, line_user_id text,
-  priority_order int, is_active boolean default true, created_at timestamptz default now());
+  priority_order int, is_active boolean default true, created_at timestamptz default now(), updated_at timestamptz, unique(patient_id,priority_order));
 CREATE TABLE medications(id uuid primary key default gen_random_uuid(), patient_id uuid, medication_name text, generic_name text,
   dosage text, dosage_form text, instructions text, start_date date, end_date date, is_active boolean default true, dispense_date date,
   course_days int, total_quantity numeric, dose_per_time numeric, times_per_day numeric, quantity_unit text,
@@ -26,7 +28,8 @@ CREATE TYPE log_status AS ENUM ('scheduled','taken','missed');
 CREATE TABLE medication_logs(id uuid primary key default gen_random_uuid(), schedule_id uuid, medication_id uuid, patient_id uuid,
   scheduled_at timestamptz, taken_at timestamptz, status log_status, reported_by uuid, note text, created_at timestamptz, updated_at timestamptz,
   scheduled_local_date date generated always as ((scheduled_at at time zone 'Asia/Taipei')::date) stored);
-CREATE TABLE medication_inventory_adjustments(medication_id uuid, actual_quantity numeric, created_at timestamptz);
+CREATE TABLE medication_inventory_adjustments(medication_id uuid, patient_id uuid, adjusted_by uuid, calculated_quantity numeric,
+  actual_quantity numeric, quantity_difference numeric, reason text, created_at timestamptz default now());
 CREATE TABLE calendar_events(id uuid primary key default gen_random_uuid(), patient_id uuid, title text, description text, location text,
   starts_at timestamptz, ends_at timestamptz, all_day boolean, event_type text, created_by uuid, source_type text,
   is_active boolean default true, updated_at timestamptz);
@@ -34,7 +37,7 @@ CREATE TABLE abnormal_reports(id serial primary key, patient_id uuid, reported_b
   description text, occurred_at timestamptz, is_active boolean, created_at timestamptz default now());
 CREATE TABLE user_operation_states(user_id uuid primary key, action text, step text, payload jsonb, updated_at timestamptz);
 CREATE TABLE ai_medication_scans(id uuid primary key default gen_random_uuid(), patient_id uuid, uploaded_by uuid, line_message_id text,
-  image_path text, processing_status text, created_at timestamptz);
+  image_path text, processing_status text, original_text text, parsed_result jsonb, created_at timestamptz);
 INSERT INTO roles VALUES(1,'elderly','長者'),(2,'family','家屬'),(3,'caregiver','看護');
 INSERT INTO languages VALUES(1,'zh-TW'),(2,'en'),(3,'id');
 INSERT INTO app_users(line_user_id,display_name,role_id,language_id) VALUES
@@ -42,7 +45,8 @@ INSERT INTO app_users(line_user_id,display_name,role_id,language_id) VALUES
   ('U-care','Siti',3,3),('U-other','Other caregiver',3,2),('U-stranger','外人',2,1);
 INSERT INTO patients(linked_user_id,full_name) SELECT id,display_name FROM app_users WHERE role_id=1;
 INSERT INTO families DEFAULT VALUES;
-INSERT INTO family_members SELECT f.id,u.id,CASE WHEN u.role_id=1 THEN 'elderly' ELSE 'family' END
+INSERT INTO family_members(family_id,user_id,member_role,is_active,is_admin)
+  SELECT f.id,u.id,CASE WHEN u.role_id=1 THEN 'elderly' ELSE 'family' END,TRUE,u.line_user_id='U-daughter'
   FROM families f, app_users u WHERE u.line_user_id IN ('U-elder','U-daughter','U-son');
 INSERT INTO family_line_groups(family_id,line_group_id) SELECT id,'C-group' FROM families;
 INSERT INTO caregiver_patient_assignments(caregiver_user_id,elder_user_id)

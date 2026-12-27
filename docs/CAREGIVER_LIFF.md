@@ -3,13 +3,17 @@
 | 路徑 | 誰用 | 內容 |
 |---|---|---|
 | `/liff/care/today` | 看護 | 現在要給的藥、已給藥、無法給藥、補登、其實還沒吃 |
-| `/liff/care/history` | 看護 | 最近 7 天，沒有紀錄不等於漏服 |
-| `/liff/care/medicines` | 看護 | 使用中的藥、剩餘天數、「問這顆藥」 |
+| `/liff/care/history` | 看護、家屬 | 最近 7 天，家屬可切換 30 天。沒有紀錄不等於漏服 |
+| `/liff/care/medicines` | 看護、家屬 | 使用中的藥、剩餘天數。看護有「問這顆藥」；家屬可修正剩餘數量、看藥袋紀錄 |
 | `/liff/care/photo` | 看護 | 拍藥袋。只能從私人聊天室開，結果送到聊天室 |
 | `/liff/care/report` | 看護 | 異常回報，可複選 |
-| `/liff/care/calendar` | 看護、家屬 | 新增、修改、刪除行程 |
+| `/liff/care/calendar` | 看護、家屬 | 新增、修改、刪除行程。家屬另有長者行事曆權限 |
 | `/liff/care/patients` | 看護 | 換患者。選好的患者也用在主選單的 SOS |
-| `/liff/care/family` | 家屬 | 今天服藥、通知、全部紀錄、復原行程、長者行事曆權限 |
+| `/liff/care/family` | 家屬 | 今日狀況：今天服藥與更正、不舒服與異常、修改紀錄、復原行程 |
+| `/liff/care/summary` | 家屬 | 看診摘要：心率圖、服藥登記、回報、看診連結、PDF |
+| `/liff/care/settings` | 家屬 | 長者、看護、家屬、緊急聯絡人、家庭群組 |
+
+家屬頁面的畫面在 `liff/web/care/family.js`，API 在 `liff/family_api.py`。
 
 網址可帶 `?p=<patient_id>`。後端每次都檢查：看護要有有效指派，家屬要在同一個家庭。長者從群組卡片點進來會轉到原本的長者頁面。
 
@@ -21,7 +25,10 @@
 - **現在給藥**只在預定時間前 60 分鐘到後 120 分鐘內出現。更晚登記算補登。
 - **修改紀錄** `care_change_log` 只能新增，資料庫 trigger 擋下 UPDATE 和 DELETE。紀錄認的是 LINE 帳號，不能證明是誰拿著手機，所以畫面寫「某某的帳號」。
 - **立即私訊家屬**：無法給藥、停用藥物、異常回報、SOS（`care_log.TELL`）。補登、改為還沒服藥、改行程時間、刪除行程只留紀錄，家屬在「重要紀錄」分頁看得到（`care_log.IMPORTANT`）。其他在「全部紀錄」。長者按「我吃了」後馬上按錯改回，只留紀錄、不推播。
-- **長者行事曆**：有指派看護時預設只能看，家屬在 `/family` 頁面打開才能改。沒有看護的長者不受影響。
+- **長者行事曆**：有指派看護時預設只能看，家屬在行事曆頁打開才能改。沒有看護的長者不受影響。
+- **家屬可以更正今天的服藥紀錄**，會寫入修改紀錄。長者看得到「家屬登記」，不能自己改掉。
+- **看護指派**由家屬在「家庭與設定」處理，指派或解除時私訊看護一則。加入任何人都要輸入對方的 LINE User ID，核對名字後才加入。只有建立家庭的家屬可以移除其他家屬。
+- **看診報告**的連結 24 小時內有效。PDF 只有家屬產生的連結能下載，由伺服器用 reportlab 產生，字型在 `Health_Adapter/fonts/`（Noto Sans TC，OFL 授權）。
 - **長者回報不舒服**會私訊所有家屬，一次回報只傳一則（不論選幾項），並寫入修改紀錄。沒有通知到家屬時，畫面會請長者直接打電話。不送群組。
 - **群組**只貼異常狀況、時間和回報人，不貼藥名和補充說明。
 - **SOS 沒有 119、110 這類短號**。撥號按鈕只給家屬設定、8 碼以上的聯絡人電話（`dialable_phone`）。
@@ -45,6 +52,16 @@ python -m Richmenu.publish_caregiver_liff             # 只顯示計畫
 python -m Richmenu.publish_caregiver_liff --apply     # 發佈並重新綁定現有看護
 python -m Richmenu.publish_caregiver_liff --rollback  # 改回舊選單
 ```
+
+家屬主選單（6 格直接開頁面，沒有子選單）也要另外發佈：
+
+```bash
+python -m Richmenu.publish_family_liff             # 只顯示計畫
+python -m Richmenu.publish_family_liff --apply     # 發佈並重新綁定現有家屬
+python -m Richmenu.publish_family_liff --rollback  # 改回舊選單
+```
+
+新加入的家屬會優先綁定 alias `faml_main`；還沒發佈或已還原時，沿用舊選單。
 
 發佈前，看護會繼續看到舊選單，**舊 SOS 選單的點擊區偏移也還在**。
 

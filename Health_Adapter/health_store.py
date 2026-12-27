@@ -205,6 +205,7 @@ CREATE TABLE IF NOT EXISTS health_timeline_links (
     expires_at TIMESTAMPTZ NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE health_timeline_links ADD COLUMN IF NOT EXISTS pdf BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_health_timeline_links_expiry
     ON health_timeline_links (expires_at);
 """

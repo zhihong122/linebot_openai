@@ -3,7 +3,7 @@ import json
 import re
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from liff import care_api
 from Richmenu.caregiver_liff_menus import SIZE, definitions
@@ -60,6 +60,35 @@ class Menu(unittest.TestCase):
         script = (ROOT / "liff/web/care/care.js").read_text(encoding="utf-8")
         for key in re.findall(r"\bt\('(\w+)'\s*[,)]", script):
             self.assertTrue(key in table, key)
+
+    def test_family_menu_opens_six_pages(self):
+        from Richmenu import family_liff_menu as family
+        item = family.definitions()["main"]
+        areas = item["menu"]["areas"]
+        self.assertEqual([a["action"]["uri"].rsplit("/", 1)[1] for a in areas],
+                         ["family", "history", "medicines", "calendar", "summary", "settings"])
+        self.assertEqual(sum(a["bounds"]["width"] * a["bounds"]["height"] for a in areas), 2500 * (1686 - 254))
+        self.assertLess((ROOT / "static/family/liff" / item["image"]).stat().st_size, 1024 * 1024)
+
+    def test_family_publish_plan_apply_and_rollback(self):
+        import sys
+        from types import SimpleNamespace
+        with patch.dict("os.environ", {"CHANNEL_ACCESS_TOKEN": "test", "DATABASE_URL": "x"}):
+            from Richmenu import publish_family_liff as pub
+        calls = []
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value.fetchall.return_value = [("U-1",), ("U-2",)]
+        ok = lambda *a, **k: calls.append(("delete", a[0].rsplit("/", 1)[1])) or SimpleNamespace(status_code=200)
+        with patch.dict("os.environ", {"DATABASE_URL": "x"}), patch("psycopg2.connect", return_value=connection), \
+                patch.object(pub, "alias_menu", return_value="old"), patch.object(pub.requests, "delete", ok), \
+                patch.object(pub, "bulk_link", lambda menu, users: calls.append((menu, users))), \
+                patch.object(pub, "create_rich_menu_set", lambda *a: calls.append("create") or {"main": "new"}), patch("builtins.print"):
+            for flag, expected in ((None, []), ("--apply", ["create", ("new", ["U-1", "U-2"])]),
+                                   ("--rollback", [("delete", "faml_main"), ("old", ["U-1", "U-2"])])):
+                calls.clear()
+                with patch.object(sys, "argv", ["x"] + ([flag] if flag else [])):
+                    pub.main()
+                self.assertEqual(calls, expected)
 
 
 if __name__ == "__main__":
