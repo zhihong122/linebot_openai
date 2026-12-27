@@ -2,24 +2,58 @@
 
 畢業論文專案。這個 LINE Bot 協助家屬、長者與看護管理長期用藥。系統用台灣政府公開的藥品仿單建一個封閉的 RAG：藥袋照片先對到單一藥品，之後只用那一款的仿單回答，避免網路來源互相矛盾，也避免模型自行補充。
 
-- 使用者：家屬、長者、看護。家屬和長者介面用中文；看護介面另有英文、印尼文、越南文、菲律賓語、馬來文。
+- 使用者：家屬、長者、看護。長者、看護的 LIFF 頁面有中文、英文、印尼文、越南文；家屬介面用中文。
 - 開發規則見 [`AGENTS.md`](AGENTS.md)，背景與歷史決策見 [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md)。
+- 本倉庫 fork 自 [maso0310/linebot_openai](https://github.com/maso0310/linebot_openai)。
+
+## 功能
+
+Rich Menu 只當固定入口，操作在 LIFF 頁面完成。問藥在頁面選藥後，回聊天室打字詢問。
+
+| 角色 | 主要功能 | 狀態 |
+|---|---|---|
+| 長者 | 今日用藥、拍藥袋、我的藥物與問藥、不舒服回報、行事曆與看診資料、緊急求助 | LIFF（緊急求助用子選單） |
+| 看護 | 今日用藥、藥物與問藥、拍藥袋、異常回報、行事曆、SOS、切換患者 | LIFF（SOS 用子選單） |
+| 家屬 | 目前狀況、重要紀錄與全部紀錄、行事曆、復原已刪除的行程 | LIFF，從通知連結進入 |
+| 家屬 | 管理長者與看護、藥物、報表、家庭群組 | 舊 Rich Menu 與聊天室操作 |
+
+重要變更會記錄由哪個帳號操作，家屬看得到；長者有看護時，行事曆預設只能查看。
+
+### 通知規則
+
+| 情況 | 誰會收到 |
+|---|---|
+| 服藥時間到 | 有看護：看護。沒有看護：長者 |
+| 滿 30 分鐘未登記 | 長者、看護、所有家屬各一次，之後不再推播 |
+| 長者回報不舒服、看護異常回報、無法給藥、停用藥物 | 所有家屬 |
+| SOS | 依選擇：指定聯絡人或全部家屬 |
+| 補登、改為還沒服藥、行程變動 | 不推播，只留紀錄 |
+
+訊息寫「尚未回報」，不寫「漏服」，避免重複給藥。LINE 推播依收件人數計入每月則數，剩餘則數不多時先停「服藥時間到」的提醒。細節見 [`docs/MEDICATION_REMINDERS.md`](docs/MEDICATION_REMINDERS.md) 和 [`docs/CAREGIVER_LIFF.md`](docs/CAREGIVER_LIFF.md)。
 
 ## 架構
 
 | 部分 | 技術 |
 |---|---|
 | Webhook 與業務邏輯 | Flask + Gunicorn，部署在 Render，跟隨 GitHub `master` 自動部署 |
+| 操作頁面 | LIFF（`/liff/*`），由同一個 Flask 服務提供；後端驗證 LINE ID token。三種角色共用一個 LIFF，Size 設 Tall |
 | 業務資料（使用者、患者、藥袋紀錄、提醒） | PostgreSQL（`DATABASE_URL`） |
 | 仿單知識庫 | 獨立 PostgreSQL，使用 pgvector、pg_trgm（`RAG_DATABASE_URL`） |
 | 藥袋辨識 | OpenAI 視覺模型，輸出固定欄位與處方 JSON；QR Code 由後端 OpenCV／zxing-cpp 解碼 |
-| 仿單問答模型 | 自架 gpt-oss-20b（OpenAI 相容端點，經 Cloudflare Tunnel 與 Access 連線） |
-| 服藥提醒 | 獨立排程，每 5 分鐘執行，預設關閉 |
+| 仿單問答與看護翻譯模型 | Mac mini 自架 gpt-oss-20b（OpenAI 相容端點，經 Cloudflare Tunnel 與 Access 連線） |
+| 服藥提醒 | 獨立排程 `python -m medications.reminders`，每 5 分鐘執行，預設關閉 |
+
+Mac mini 關機時，問藥無法正常回答，藥袋補充可能只有仿單節錄；服藥登記、通知、行事曆和 SOS 不受影響。
 
 ## 目錄
 
 ```
 app.py                      LINE 與 Render 入口（webhook、選單、postback、藥袋流程）
+liff/
+  elder_api.py              長者頁面與 API
+  care_api.py               看護、家屬頁面與 API
+  auth.py / receipts.py     ID token 驗證、LIFF 送回聊天室的紀錄
+  web/                      頁面、樣式與翻譯表
 medications/
   medication_analyzer.py    藥袋影像辨識
   medication_identity.py    藥袋欄位解析、含量與劑型正規化（舊比對器也在這裡）
@@ -27,7 +61,9 @@ medications/
   medication_pick.py        多個候選時讓使用者在 LINE 點選
   medication_rag.py         依確認的藥品補充仿單欄位
   prescription_import.py    處方匯入
-  reminders.py / .sql       服藥提醒
+  reminders.py / .sql       服藥提醒與 30 分鐘未登記通知
+  care_log.py               修改紀錄，以及哪些動作要私訊家屬
+  care_ask.py               看護問藥（翻譯前後核對數字）
 RAG/
   rag/service.py            仿單問答：整份仿單取用、超長時的相關段落挑選、生成、失敗時的原文節錄
   rag/memory.py             問答的短期選擇性記憶
@@ -95,7 +131,9 @@ tests/                      unittest，依功能分資料夾
 - OpenAI：`OPENAI_API_KEY`、`MEDICATION_VISION_MODEL`
 - 問答模型：`RAG_CHAT_BASE_URL`、`RAG_CHAT_API_KEY`、`RAG_CHAT_MODEL`、`RAG_CHAT_TIMEOUT`、`RAG_CHAT_MAX_TOKENS`、`RAG_CHAT_CONTEXT_TOKENS`、`RAG_CHAT_KEEP_ALIVE`、`CF_ACCESS_CLIENT_ID`、`CF_ACCESS_CLIENT_SECRET`
 - RAG 開關與參數：`RAG_ENABLED`、`RAG_MEDICATION_ENABLED`、`RAG_MEDICATION_PRECOMPUTED`、`RAG_QA_EVIDENCE_CHARS`、`RAG_TOP_K`、`RAG_MAX_EVIDENCE_CHARS`、`RAG_ENABLE_EMBEDDINGS`、`RAG_EMBEDDING_MODEL`、`RAG_EMBEDDING_DIM`、`RAG_SHOW_TIMING`、`RAG_PERFORMANCE_DB_ENABLED`
-- 其他功能：`MED_REMINDERS_ENABLED`、`MASTER_ROLE_SWITCH_ENABLED`、`MASTER_LINE_USER_IDS`、`GOOGLE_HEALTH_*`、`PUBLIC_BASE_URL`
+- LIFF：`LIFF_ID`、`LIFF_CHANNEL_ID`、`CARE_LANGS`
+- 提醒：`MED_REMINDERS_ENABLED`、`LINE_QUOTA_RESERVE`（預設 40）。排程服務也要設 `DATABASE_URL`、`CHANNEL_ACCESS_TOKEN`、`LIFF_ID`
+- 其他功能：`MASTER_ROLE_SWITCH_ENABLED`、`MASTER_LINE_USER_IDS`、`GOOGLE_HEALTH_*`、`PUBLIC_BASE_URL`
 
 ## 測試
 
@@ -106,7 +144,7 @@ python -m unittest discover -s tests -t .
 
 資料庫整合測試要設定以下變數，沒設定的會略過。請指向可清空的測試資料庫，裡面只能放合成資料：
 
-- `MED_TEST_DSN`：業務資料表（提醒、藥袋點選）
+- `MED_TEST_DSN`：業務資料表（提醒、藥袋點選、LIFF 頁面、LINE 訊息入口）
 - `RAG_MEMORY_TEST_DSN`：問答記憶
 - `RAG_TEST_DSN`：仿單檢索排序（需要 pgvector）
 - `HEALTH_TEST_DSN`：健康量測、上傳金鑰、就診時間線
@@ -149,9 +187,10 @@ python -m RAG.eval_identity_selfmatch
 
 1. 發布前確認 `master` 最新提交，以及 Render 服務連結的 repo 與分支，並保留別人的提交。
 2. 推上 `master` 後 Render 自動部署。核對 Render 的 Live commit，以及正式 `GET /` 回應 200、`X-Deploy-Commit` 等於部署的提交、`X-RAG-Memory`。
-3. 用合成帳號在 LINE 做冒煙測試：上傳藥袋、選藥、問答、追問。
-4. 失敗時在 Render 的 Deploys 頁回滾到上一個成功部署。細節見 [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)。
-5. 每次上線記錄實際提交、測試、部署狀態與待驗證事項。
+3. 提醒排程是另一個 Render 服務，要確認它也更新到同一個提交。
+4. 用合成帳號在 LINE 做冒煙測試：打「服藥時間」、上傳藥袋、選藥、問答、追問、長者回報不舒服。
+5. 失敗時在 Render 的 Deploys 頁回滾到上一個成功部署。細節見 [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)。
+6. 每次上線記錄實際提交、測試、部署狀態與待驗證事項。
 
 ## 隱私
 
@@ -159,7 +198,6 @@ python -m RAG.eval_identity_selfmatch
 
 ## 待辦與未驗證事項
 
-- 推論延遲只做過單題實測（見「自架模型設定與實測」），尚未用固定題組系統性量測。
 - 成分別名表目前只有少數內建項目（APAP、paracetamol → acetaminophen）。中文成分名還對不到英文成分欄；預計從政府資料的中英文品名與成分欄自動建表。
 - 看護介面的候選點選提示目前只有中文。
 - 長者選藥在有多個候選時不會列出讓長者點選，只會保持「未確認」；處方藥名只有學名時屬於這種情況。
@@ -171,7 +209,9 @@ python -m RAG.eval_identity_selfmatch
 
 - [`docs/PROJECT_CONTEXT.md`](docs/PROJECT_CONTEXT.md)：角色、資料庫邊界、藥袋辨識與仿單查詢的既有規則
 - [`docs/RAG_MEMORY.md`](docs/RAG_MEMORY.md)：問答記憶、測試、部署與回滾
-- [`docs/MEDICATION_REMINDERS.md`](docs/MEDICATION_REMINDERS.md)：服藥提醒
+- [`docs/LIFF.md`](docs/LIFF.md)：長者 LIFF 頁面、LINE Developers 設定與上線步驟
+- [`docs/CAREGIVER_LIFF.md`](docs/CAREGIVER_LIFF.md)：看護、家屬 LIFF、群組選單、權限與修改紀錄
+- [`docs/MEDICATION_REMINDERS.md`](docs/MEDICATION_REMINDERS.md)：服藥提醒與通知時間
 - [`docs/MASTER_ROLE_SWITCH.md`](docs/MASTER_ROLE_SWITCH.md)：管理者身份切換
 - [`docs/HEALTH_TIMELINE.md`](docs/HEALTH_TIMELINE.md)：穿戴資料、看診資料（就診時間線）與長者行事曆選單
 - [`RAG/V2.md`](RAG/V2.md)：藥袋補充的預先審核摘要路徑
