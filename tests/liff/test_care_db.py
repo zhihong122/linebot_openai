@@ -2,9 +2,14 @@
 
 設定 MED_TEST_DSN 才會執行。每次建立新的測試資料庫，結束後刪除，不碰原本的庫。
 """
+import base64
+import hashlib
+import hmac
 import importlib
+import json
 import os
 import sys
+import tempfile
 import unittest
 import uuid
 from datetime import datetime, timedelta
@@ -150,6 +155,53 @@ class CareFlow(unittest.TestCase):
         event = SimpleNamespace(reply_token="t", source=SimpleNamespace(type=source, user_id="U-care", group_id="C-group"),
                                 message=SimpleNamespace(text=text, id="m"))
         self.app.handle_text_message(event)
+
+    # ---------- LINE 訊息入口 ----------
+
+    def webhook(self, message):
+        """和 LINE 一樣從 /callback 送進來，確認訊息真的交給對的函式。"""
+        body = json.dumps({"destination": "U-bot", "events": [{
+            "type": "message", "message": message, "timestamp": 1, "replyToken": "t", "mode": "active",
+            "webhookEventId": "w", "deliveryContext": {"isRedelivery": False}, "source": {"type": "user", "userId": "U-elder"}}]})
+        sign = base64.b64encode(hmac.new(b"test", body.encode(), hashlib.sha256).digest()).decode()
+        return self.client.post("/callback", data=body, headers={"X-Line-Signature": sign, "Content-Type": "application/json"})
+
+    def test_text_from_line_is_answered(self):
+        response = self.webhook({"type": "text", "id": "1", "text": "服藥時間", "quoteToken": "q"})
+        self.assertEqual((response.status_code, len(self.replies)), (200, 1))
+
+    def test_liff_receipt_from_line_is_answered(self):
+        data = self.call("U-elder", "POST", "discomfort", {"symptoms": ["頭暈"]}, base="elder").get_json()
+        self.webhook({"type": "text", "id": "2", "text": data["receipt"]["text"], "quoteToken": "q"})
+        self.assertIn("已傳訊息通知家屬", self.replies[-1].text)
+
+    def test_image_from_line_is_answered(self):
+        blob = SimpleNamespace(get_message_content=lambda message_id: b"x")
+        with tempfile.TemporaryDirectory() as folder, patch.object(self.app, "TMP_DIR", folder), \
+                patch.object(self.app, "get_blob_api", lambda: (SimpleNamespace(close=lambda: None), blob)):
+            response = self.webhook({"type": "image", "id": "3", "contentProvider": {"type": "line"}, "quoteToken": "q"})
+        self.assertEqual((response.status_code, self.replies[-1].text), (200, "已收到圖片。"))
+
+    # ---------- 長者回報不舒服 ----------
+
+    def test_elder_discomfort_tells_every_family_member_once(self):
+        data = self.call("U-elder", "POST", "discomfort", {"symptoms": ["頭暈", "想吐"], "other": "胸悶"}, base="elder").get_json()
+        self.assertEqual(data["sent"], 2)
+        self.assertEqual(sorted(who for who, _ in self.pushed), ["U-daughter", "U-son"])
+        self.assertIn("頭暈、想吐、胸悶", self.pushed[0][1])
+        self.assertEqual(len(self.sql("SELECT 1 FROM abnormal_reports")), 3)
+        self.assertEqual(self.log(), [("elder_report", "王秀英", None, "頭暈、想吐、胸悶", True)])
+        feed = self.call("U-daughter", "GET", "family").get_json()["feed"]
+        self.assertEqual((feed[0]["title"], feed[0]["alert"]), ("長者回報不舒服", True))
+
+    def test_elder_discomfort_is_kept_when_notice_fails(self):
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("LINE down")
+        with patch.object(self.app, "notify_family", broken):
+            data = self.call("U-elder", "POST", "discomfort", {"symptoms": ["頭痛"]}, base="elder").get_json()
+        self.assertEqual(data["sent"], 0)
+        self.assertEqual(len(self.sql("SELECT 1 FROM abnormal_reports")), 1)
+        self.assertFalse(self.log()[-1][4])
 
     def test_caregiver_asks_about_medicine_in_own_language(self):
         med = self.sql("SELECT id::text FROM medications WHERE medication_name='脈優錠'")[0][0]

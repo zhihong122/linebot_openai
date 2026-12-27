@@ -171,7 +171,7 @@ def care_feed(svc, patient):
             seen.add(row["target_id"])
         feed.append({
             "title": care_log.ACTIONS.get(row["action"], row["action"]),
-            "alert": row["action"] in {"report", "sos", "dose_refused"},
+            "alert": row["action"] in {"report", "elder_report", "sos", "dose_refused"},
             "account": care_log.account(row["actor_role"], row["actor_name"]),
             "item": row["item"], "before": row["before"], "after": row["after"], "notified": row["notified"],
             "at": row["at"].astimezone(svc.tz).strftime("%m/%d %H:%M"),

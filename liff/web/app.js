@@ -409,7 +409,7 @@
           const r = await api('POST', 'discomfort', {symptoms: [...chosen], other: text});
           if (await sendReceipt(r.receipt)) { closePage(); return; }
           $('.tiles').remove(); $('.ask').remove();
-          $('.pad').innerHTML = `<div class="done-screen">${img('main_3')}<h2>${t('已記錄')}</h2><p class="hint">${t('家屬端可在「不舒服紀錄」中查看。')}</p></div>`;
+          $('.pad').innerHTML = `<div class="done-screen">${img('main_3')}<h2>${t('已記錄')}</h2><p class="hint">${t(r.sent ? '已傳訊息通知家屬。' : '這次沒有通知到家屬，請直接打電話告訴他們。')}</p></div>`;
         } catch (err) { toast(err.message); busy(e.currentTarget, false); }
       };
     };

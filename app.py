@@ -2603,11 +2603,36 @@ def stop_elder_medication(patient, medication_id, medication_name, reason):
     )
 
 
-def elder_discomfort_text(symptom, occurred_at):
+def tell_elder_discomfort(patient, summary, occurred_at):
+    """長者回報不舒服：私訊所有家屬並留紀錄，回傳送達的家屬人數。一次回報只傳一則。"""
+    lines = ["【長者回報不舒服】", f"長者：{patient['patient_name']}", f"狀況：{summary}",
+             f"時間：{occurred_at.strftime('%m/%d %H:%M')}"]
+    try:
+        link = care_url("family", patient["patient_id"])
+        if link:
+            lines.append(f"查看詳情：{link}")
+        sent = notify_family(patient["patient_id"], "\n".join(lines))
+    except Exception:
+        app.logger.error("Elder discomfort notice failed: %s", type(sys.exc_info()[1]).__name__)
+        sent = 0
+    try:
+        connection = get_db_connection()
+        try:
+            care_log.add(connection.cursor(), patient["patient_id"], patient["user_id"], "elder_report",
+                         after=summary, notified=sent > 0)
+            connection.commit()
+        finally:
+            connection.close()
+    except Exception:
+        app.logger.error("Elder discomfort log failed: %s", type(sys.exc_info()[1]).__name__)
+    return sent
+
+
+def elder_discomfort_text(symptom, occurred_at, sent):
     return (
         f"已記錄不舒服狀況：{symptom}\n"
         f"時間：{occurred_at.strftime('%Y-%m-%d %H:%M')}\n"
-        "家屬端可在「不舒服紀錄」與「異常統計」中查看。"
+        + ("已傳訊息通知家屬。" if sent else "這次沒有通知到家屬，請直接打電話告訴他們。")
     )
 
 
@@ -2806,7 +2831,8 @@ def handle_elder_extended_postback(event, action, params):
             symptom,
             symptom,
         )
-        reply_text(event.reply_token, elder_discomfort_text(symptom, occurred_at))
+        sent = tell_elder_discomfort(patient, symptom, occurred_at)
+        reply_text(event.reply_token, elder_discomfort_text(symptom, occurred_at, sent))
         return True
 
     if action == "elder_discomfort_other":
@@ -7182,6 +7208,7 @@ LIFF_SERVICES = SimpleNamespace(
     stop_med=stop_elder_medication,
     save_discomfort=save_elder_discomfort,
     discomfort_text=elder_discomfort_text,
+    tell_discomfort=tell_elder_discomfort,
     list_events=lambda patient_id: list_patient_calendar_events(patient_id, upcoming_only=True, limit=50),
     get_event=get_patient_calendar_event,
     create_event=create_patient_calendar_event,
@@ -7344,10 +7371,6 @@ def handle_follow(event):
 # 文字訊息
 # =========================================================
 
-@handler.add(
-    MessageEvent,
-    message=TextMessageContent,
-)
 def handle_liff_receipt(event, user_id):
     """LIFF 操作後由 liff.sendMessages 送來的文字：用 reply 回覆同格式紀錄。
 
@@ -7414,6 +7437,10 @@ def handle_liff_receipt(event, user_id):
     return True
 
 
+@handler.add(
+    MessageEvent,
+    message=TextMessageContent,
+)
 def handle_text_message(event):
     user_id = get_user_id(event)
 
@@ -7625,14 +7652,8 @@ def handle_text_message(event):
                         user_text,
                     )
                     clear_operation_state(user_id)
-                    reply_text(
-                        event.reply_token,
-                        (
-                            "已記錄目前不舒服的情況。\n"
-                            f"時間：{occurred_at.strftime('%Y-%m-%d %H:%M')}\n"
-                            "家屬端可在不舒服紀錄與異常統計中查看。"
-                        ),
-                    )
+                    sent = tell_elder_discomfort(patient, user_text, occurred_at)
+                    reply_text(event.reply_token, elder_discomfort_text(user_text, occurred_at, sent))
                     return
 
                 if step == "waiting_elder_calendar_title":
@@ -7702,10 +7723,6 @@ def handle_text_message(event):
 # 圖片訊息
 # =========================================================
 
-@handler.add(
-    MessageEvent,
-    message=ImageMessageContent,
-)
 def create_elder_scan(patient, message_id, image_path):
     """長者上傳的藥袋照片：建立辨識紀錄並回傳 scan id。"""
     connection = get_db_connection()
@@ -7739,6 +7756,10 @@ def save_liff_upload(data, suffix):
     return path
 
 
+@handler.add(
+    MessageEvent,
+    message=ImageMessageContent,
+)
 def handle_image_message(event):
     received_at = time.perf_counter()
     user_id = get_user_id(event)

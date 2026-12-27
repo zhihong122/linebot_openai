@@ -153,7 +153,8 @@ window.LIFF_I18N = {
   "請寫下不舒服的狀況": ["Please describe the problem", "Tuliskan keluhannya", "Vui lòng ghi rõ tình trạng khó chịu"],
   "請先選一項": ["Please choose one first", "Pilih salah satu dulu", "Vui lòng chọn một mục trước"],
   "已記錄": ["Recorded", "Sudah dicatat", "Đã ghi lại"],
-  "家屬端可在「不舒服紀錄」中查看。": ["The family can see this in their records.", "Keluarga dapat melihatnya di catatan mereka.", "Gia đình có thể xem trong phần ghi chép của họ."],
+  "已傳訊息通知家屬。": ["A message was sent to the family.", "Pesan sudah dikirim ke keluarga.", "Đã gửi tin nhắn cho gia đình."],
+  "這次沒有通知到家屬，請直接打電話告訴他們。": ["The family could not be reached this time. Please call them.", "Keluarga tidak dapat dihubungi kali ini. Silakan telepon mereka.", "Lần này không báo được cho gia đình. Hãy gọi điện cho họ."],
 
   "上個月": ["Previous month", "Bulan sebelumnya", "Tháng trước"],
   "下個月": ["Next month", "Bulan berikutnya", "Tháng sau"],

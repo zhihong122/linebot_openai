@@ -468,8 +468,9 @@ def register_liff(app, svc):
         if other:
             occurred_at = svc.save_discomfort(patient, patient["user_id"], "其他問題", other)
         summary = "、".join(symptoms + ([other] if other else []))
-        text = svc.discomfort_text(summary, occurred_at)
-        return {"receipt": receipt(line_user_id, f"我不舒服：{summary}"[:100], "text", text)}
+        sent = svc.tell_discomfort(patient, summary, occurred_at)
+        text = svc.discomfort_text(summary, occurred_at, sent)
+        return {"sent": sent, "receipt": receipt(line_user_id, f"我不舒服：{summary}"[:100], "text", text)}
 
     # ---------- 行事曆 ----------
 
