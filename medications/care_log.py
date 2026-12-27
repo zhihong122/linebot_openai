@@ -7,6 +7,7 @@ import logging
 
 ROLE_NAMES = {"caregiver": "看護", "family": "家屬", "elderly": "長者", "elder": "長者", "patient": "長者"}
 ACTIONS = {
+    "elder_report": "長者回報不舒服",
     "dose_given": "登記已服藥",
     "dose_late": "補登已服藥",
     "dose_unset": "改為還沒服藥",
