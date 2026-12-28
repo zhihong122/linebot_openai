@@ -178,7 +178,7 @@
     const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
     const drugs = s => `<ul class="dl">${s.items.map(x => `<li class="${x.status === 'taken' ? 'y' : ''}"><b>${esc(x.name)}</b><span>${esc(x.dose)}${doseHelp(x.dose) ? `<small>${esc(doseHelp(x.dose))}</small>` : ''}${x.relation ? `<small>${esc(relation(x.relation))}</small>` : ''}</span></li>`).join('')}</ul>`;
     // 只能改自己登記的；看護登記的要請看護或家屬改，避免以為沒吃又吃一次。
-    const unsetBox = s => !s.can_unset ? (s.items.some(x => x.by_caregiver) ? `<p class="keep">${t('這是看護登記的，請不要再吃一次。有錯請告訴看護或家屬。')}</p>` : '')
+    const unsetBox = s => !s.can_unset ? (s.items.some(x => x.by_caregiver) ? `<p class="keep">${t('這是看護登記的，請不要再吃一次。有錯請告訴看護或家屬。')}</p>` : s.items.some(x => x.by_family) ? `<p class="keep">${t('這是家屬登記的，請不要再吃一次。有錯請告訴家屬。')}</p>` : '')
       : askUnset === s.slot ? `<div class="warn"><b>${t('確定還沒吃嗎？家屬看得到這次修改。')}</b><div class="two"><button class="sec" data-ask-unset="">${t('取消')}</button><button class="go red sm" data-unset="${esc(s.slot)}">${t('對，還沒吃')}</button></div></div>`
       : `<button class="sec" data-ask-unset="${esc(s.slot)}">${t('其實還沒吃')}</button>`;
     const draw = () => {
@@ -202,7 +202,7 @@
       }
       const rest = data.slots.filter(s => s !== hero).map(s => {
         const at = s.items.map(x => x.taken_at).filter(Boolean).sort().pop();
-        const st = !s.items.length ? `<em class="n0">${t('沒有藥')}</em>` : s.taken ? `<em class="ok1">✓ ${t('已吃 {time}', {time: esc(at || '')})}${s.items.some(x => x.by_caregiver) ? `<small>${t('看護登記')}</small>` : ''}</em>` : `<em class="w">${t('{time} 還沒吃', {time: esc(s.time || '')})}</em>`;
+        const st = !s.items.length ? `<em class="n0">${t('沒有藥')}</em>` : s.taken ? `<em class="ok1">✓ ${t('已吃 {time}', {time: esc(at || '')})}${s.items.some(x => x.by_caregiver) ? `<small>${t('看護登記')}</small>` : s.items.some(x => x.by_family) ? `<small>${t('家屬登記')}</small>` : ''}</em>` : `<em class="w">${t('{time} 還沒吃', {time: esc(s.time || '')})}</em>`;
         const open = openSlot === s.slot && s.items.length;
         return `<li class="${!s.items.length ? 'off' : ''}"><button class="row" data-open="${esc(s.slot)}" ${s.items.length ? '' : 'disabled'} aria-expanded="${!!open}">${img(SLOT_ICON[s.slot])}<b>${esc(t(s.name))}</b>${st}</button>
           ${open ? `<div class="more">${drugs(s)}${s.taken ? unsetBox(s) : `<button class="go" data-take="${esc(s.slot)}">${esc(tSlot('{slot}的藥我吃了', s.name))}</button>`}</div>` : ''}</li>`;

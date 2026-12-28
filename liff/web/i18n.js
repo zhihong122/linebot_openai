@@ -47,6 +47,8 @@ window.LIFF_I18N = {
   "對，還沒吃": ["Yes, not taken", "Ya, belum diminum", "Đúng, chưa uống"],
   "已改回還沒吃": ["Changed back to not taken", "Diubah menjadi belum diminum", "Đã đổi lại thành chưa uống"],
   "看護登記": ["recorded by caregiver", "dicatat pengasuh", "người chăm sóc ghi"],
+  "家屬登記": ["recorded by family", "dicatat keluarga", "gia đình ghi"],
+  "這是家屬登記的，請不要再吃一次。有錯請告訴家屬。": ["The family recorded this. Do not take it again. If it is wrong, tell the family.", "Ini dicatat oleh keluarga. Jangan minum lagi. Jika salah, beri tahu keluarga.", "Gia đình đã ghi lần này. Đừng uống lần nữa. Nếu sai, hãy báo gia đình."],
   "這是看護登記的，請不要再吃一次。有錯請告訴看護或家屬。": ["The caregiver recorded this. Do not take it again. If it is wrong, tell the caregiver or family.", "Ini dicatat oleh pengasuh. Jangan minum lagi. Jika salah, beri tahu pengasuh atau keluarga.", "Người chăm sóc đã ghi lần này. Đừng uống lần nữa. Nếu sai, hãy báo người chăm sóc hoặc gia đình."],
   "目前沒有行程": ["No events yet", "Belum ada jadwal", "Chưa có lịch"],
   "{n} 個行程・由看護和家屬安排": ["{n} event(s), arranged by caregiver and family", "{n} jadwal, diatur oleh pengasuh dan keluarga", "{n} lịch, do người chăm sóc và gia đình sắp xếp"],

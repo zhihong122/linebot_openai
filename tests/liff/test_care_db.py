@@ -80,7 +80,7 @@ class CareFlow(unittest.TestCase):
         return rows
 
     def call(self, who, method, path, body=None, p=None, base="care"):
-        query = f"?p={p or self.elder}" if base == "care" and path != "me" else ""
+        query = f"{'&' if '?' in path else '?'}p={p or self.elder}" if base == "care" and path != "me" and p != "" else ""
         return self.client.open(f"/liff/api/{base}/{path}{query}", method=method, json=body, headers={"Authorization": "Bearer " + who})
 
     def slot(self, data, name):
@@ -98,7 +98,11 @@ class CareFlow(unittest.TestCase):
                           ("U-daughter", "report"), ("U-care", "family"), ("U-nobody", "today")):
             self.assertIn(self.call(who, "POST" if path == "report" else "GET", path, {} if path == "report" else None).status_code, (403,), (who, path))
         self.assertEqual(self.call("U-daughter", "GET", "family", p=self.elder2).status_code, 403)
-        self.assertEqual(self.call("U-daughter", "POST", "today/lunch/given", {}).status_code, 403)
+        self.assertEqual(self.call("U-stranger", "POST", "today/lunch/given", {}).status_code, 403)
+        self.assertEqual(self.call("U-daughter", "POST", "today/lunch/given", {}, p=self.elder2).status_code, 403)
+        for path in ("bags", "summary", "settings"):
+            self.assertEqual(self.call("U-care", "GET", path).status_code, 403, path)
+            self.assertEqual(self.call("U-daughter", "GET", path, p=self.elder2).status_code, 403, path)
 
     def test_me_lists_patients_and_open_languages(self):
         data = self.call("U-care", "GET", "me").get_json()
@@ -386,6 +390,165 @@ class CareFlow(unittest.TestCase):
         os.remove(scan.call_args.args[2])
         row = self.sql("SELECT s.patient_id::text,u.line_user_id FROM ai_medication_scans s JOIN app_users u ON u.id=s.uploaded_by")
         self.assertEqual(row, [(self.elder, "U-care")])
+
+    # ---------- 家屬頁面 ----------
+
+    def test_family_corrects_todays_record(self):
+        self.call("U-care", "POST", "today/lunch/given", {})
+        data = self.call("U-daughter", "POST", "today/lunch/unset", {}).get_json()
+        self.assertEqual(self.slot(data["today"], "lunch")["state"], "now")
+        data = self.call("U-daughter", "POST", "today/lunch/given", {}).get_json()
+        self.assertEqual(self.slot(data["today"], "lunch")["by"], {"role": "family", "name": "陳美玲"})
+        self.assertEqual([r[:2] for r in self.log()], [("dose_given", "Siti"), ("dose_unset", "陳美玲"), ("dose_given", "陳美玲")])
+        self.assertEqual({r[0] for r in self.sql("SELECT note FROM medication_logs")}, {"家屬確認已服用午餐藥物"})
+        self.assertEqual(self.call("U-daughter", "POST", "today/dinner/given", {}).status_code, 400)
+        self.assertEqual(self.pushed, [])
+        # 長者看得到是家屬登記的，不能自己改掉。
+        today = self.call("U-elder", "GET", "today", base="elder").get_json()
+        self.assertTrue(all(x["by_family"] for x in self.slot(today, "lunch")["items"]))
+        response = self.call("U-elder", "POST", "today/lunch/unset", {}, base="elder")
+        self.assertIn("這是家屬登記的", response.get_json()["error"])
+
+    def test_family_history_can_show_30_days(self):
+        self.assertEqual(len(self.call("U-daughter", "GET", "history").get_json()["days"]), 7)
+        self.assertEqual(len(self.call("U-daughter", "GET", "history?days=30").get_json()["days"]), 30)
+
+    def test_quantity_fix_is_recorded(self):
+        medicine = self.call("U-daughter", "GET", "medicines").get_json()["current"][0]
+        path = f"medicines/{medicine['id']}/quantity"
+        try:
+            data = self.call("U-daughter", "POST", path, {"quantity": "27"}).get_json()
+            self.assertEqual(next(m for m in data["current"] if m["id"] == medicine["id"])["remaining"], "27")
+            self.assertEqual(self.log()[-1][:4], ("stock_fix", "陳美玲", "60 顆", "27 顆"))
+            for bad in ("", "abc", "-1", "99999"):
+                self.assertEqual(self.call("U-daughter", "POST", path, {"quantity": bad}).status_code, 400, bad)
+            self.assertEqual(self.call("U-care", "POST", path, {"quantity": "5"}).status_code, 403)
+            self.assertEqual(self.call("U-stranger", "POST", path, {"quantity": "5"}).status_code, 403)
+        finally:
+            self.sql("DELETE FROM medication_inventory_adjustments")
+
+    def test_bags_show_names_but_not_raw_text(self):
+        self.sql("""INSERT INTO ai_medication_scans(patient_id,uploaded_by,processing_status,original_text,parsed_result,created_at)
+            SELECT %s,id,'completed','病歷號 123',%s::jsonb,now() FROM app_users WHERE line_user_id='U-care'""",
+                 (self.elder, json.dumps({"prescription": {"patient_name": "王秀英", "medications": [{"name": "脈優錠", "strength": "5 mg"}, "壞資料"]}})))
+        try:
+            response = self.call("U-daughter", "GET", "bags")
+            bag = response.get_json()["bags"][0]
+            self.assertEqual((bag["names"], bag["by"], bag["state"]), (["脈優錠 5 mg"], "看護 Siti", "done"))
+            self.assertNotIn("病歷號", response.get_data(as_text=True))
+        finally:
+            self.sql("DELETE FROM ai_medication_scans")
+
+    def test_summary_and_pdf(self):
+        self.call("U-care", "POST", "today/lunch/given", {})
+        self.call("U-care", "POST", "report", {"issues": ["refuse_service"], "text": ""})
+        self.call("U-elder", "POST", "discomfort", {"symptoms": ["頭暈"]}, base="elder")
+        self.now += timedelta(minutes=5)
+        for days in (7, 30):
+            data = self.call("U-daughter", "GET", f"summary?days={days}").get_json()
+            self.assertEqual((data["registered"], data["expected"], len(data["grid"]["days"])), (1, 1, days))
+            self.assertEqual({(r["type"], r["refused"]) for r in data["reports"]}, {("拒絕服藥", True), ("頭暈", False)})
+            self.assertTrue(data["chart"].startswith("<svg"))
+        self.assertEqual(self.call("U-daughter", "GET", "summary?days=999").status_code, 400)
+        with patch.dict(os.environ, {"PUBLIC_BASE_URL": "https://bot.test"}):
+            link = self.call("U-daughter", "POST", "summary/link?days=30", {}).get_json()
+            self.assertEqual(self.call("U-care", "POST", "summary/link", {}).status_code, 403)
+        path = link["pdf"].removeprefix("https://bot.test")
+        response = self.client.get(path)
+        self.assertEqual((response.status_code, response.data[:4]), (200, b"%PDF"))
+        page = self.client.get(path.removesuffix("/report.pdf")).get_data(as_text=True)
+        for text in ("脈優錠", "5 mg", "看護 Siti", "下載 PDF"):
+            self.assertIn(text, page)
+        self.assertEqual(self.sql("SELECT days,pdf FROM health_timeline_links"), [(30, True)])
+        self.sql("DELETE FROM health_timeline_links")
+
+    def person(self, line_id):
+        return self.sql("SELECT id::text FROM app_users WHERE line_user_id=%s", (line_id,))[0][0]
+
+    def test_caregiver_assignment_from_settings(self):
+        data = self.call("U-daughter", "GET", "settings").get_json()
+        self.assertEqual([(c["name"], c["assigned"]) for c in data["caregivers"]], [("Siti", True)])
+        self.assertEqual(self.call("U-daughter", "POST", "settings/add/caregiver", {"line_id": "U-elder"}).status_code, 400)
+        self.assertEqual(self.call("U-daughter", "POST", "settings/add/caregiver", {"line_id": "U-none"}).status_code, 404)
+        found = self.call("U-daughter", "POST", "settings/add/caregiver", {"line_id": " U-other "}).get_json()
+        self.assertEqual(found, {"found": "Other caregiver"})
+        self.assertEqual(self.call("U-other", "GET", "today").status_code, 403)
+        try:
+            self.call("U-daughter", "POST", "settings/add/caregiver", {"line_id": "U-other", "confirm": True})
+            self.assertEqual(self.call("U-other", "GET", "today").status_code, 200)
+            self.assertEqual(self.pushed, [("U-other", "You are now caring for 王秀英. Open the menu to start.")])
+            data = self.call("U-daughter", "DELETE", f"settings/caregiver/{self.person('U-other')}").get_json()
+            self.assertEqual(self.call("U-other", "GET", "today").status_code, 403)
+            self.assertIn({"id": self.person("U-other"), "name": "Other caregiver", "assigned": False}, data["caregivers"])
+            self.assertEqual(self.call("U-daughter", "POST", f"settings/assign/{self.person('U-other')}", {}).status_code, 200)
+            self.assertEqual(self.call("U-other", "GET", "today").status_code, 200)
+            self.assertEqual(self.call("U-daughter", "POST", f"settings/assign/{self.person('U-elder')}", {}).status_code, 404)
+            self.assertEqual([r[0] for r in self.log()], ["caregiver_add", "caregiver_remove", "caregiver_add"])
+            self.assertEqual(self.call("U-care", "DELETE", f"settings/caregiver/{self.person('U-other')}").status_code, 403)
+        finally:
+            self.sql("DELETE FROM caregiver_patient_assignments WHERE caregiver_user_id=%s", (self.person("U-other"),))
+            self.sql("DELETE FROM family_members WHERE user_id=%s", (self.person("U-other"),))
+
+    def test_second_family_member_shares_the_same_family(self):
+        stranger = self.person("U-stranger")
+        # 外人之前自己開過家庭，加入後仍要看得到、改得到這個家庭。
+        self.assertEqual(self.call("U-stranger", "GET", "settings", p="").get_json()["elders"], [])
+        try:
+            self.call("U-daughter", "POST", "settings/add/family", {"line_id": "U-stranger", "confirm": True})
+            data = self.call("U-stranger", "GET", "settings").get_json()
+            self.assertEqual(({m["name"] for m in data["members"]}, data["admin"]), ({"陳美玲", "陳志明", "外人"}, False))
+            self.assertEqual(self.call("U-stranger", "DELETE", f"settings/family/{self.person('U-son')}").status_code, 403)
+            self.assertEqual(self.call("U-daughter", "DELETE", f"settings/family/{self.person('U-daughter')}").status_code, 403)
+            self.assertEqual(self.call("U-daughter", "DELETE", f"settings/family/{stranger}").status_code, 200)
+            self.assertEqual(self.call("U-stranger", "GET", "settings").status_code, 403)
+        finally:
+            self.sql("DELETE FROM family_members WHERE user_id=%s", (stranger,))
+            self.sql("DELETE FROM families WHERE created_by=%s", (stranger,))
+
+    def test_elder_add_and_remove(self):
+        try:
+            data = self.call("U-daughter", "POST", "settings/add/elder", {"line_id": "U-elder2", "confirm": True}).get_json()
+            self.assertEqual({p["name"] for p in data["patients"]}, {"王秀英", "林阿月"})
+            self.assertEqual(self.call("U-daughter", "GET", "family", p=self.elder2).status_code, 200)
+            data = self.call("U-daughter", "DELETE", f"settings/elder/{self.person('U-elder2')}").get_json()
+            self.assertEqual([p["name"] for p in data["patients"]], ["王秀英"])
+            self.assertEqual(self.call("U-daughter", "GET", "family", p=self.elder2).status_code, 403)
+        finally:
+            self.sql("DELETE FROM family_members WHERE user_id=%s", (self.person("U-elder2"),))
+
+    def test_contact_edit_keeps_line_account_only_for_same_person(self):
+        line = lambda: self.sql("SELECT line_user_id FROM emergency_contacts WHERE patient_id=%s AND priority_order=1", (self.elder,))[0][0]
+        body = {"name": "陳美玲", "relationship": "女兒", "phone": "0912-345-679"}
+        try:
+            self.assertEqual(self.call("U-daughter", "POST", "settings/contact/1", body).get_json()["contacts"][0]["phone"], "0912345679")
+            self.assertEqual(line(), "U-daughter")
+            self.call("U-daughter", "POST", "settings/contact/1", {**body, "name": "陳志明"})
+            self.assertIsNone(line())
+            self.assertEqual(self.call("U-daughter", "POST", "settings/contact/1", {**body, "phone": "119"}).status_code, 400)
+            self.assertEqual(self.call("U-daughter", "POST", "settings/contact/3", body).status_code, 400)
+        finally:
+            self.sql("UPDATE emergency_contacts SET contact_name='陳美玲',phone_number='0912-345-678',line_user_id='U-daughter' "
+                     "WHERE patient_id=%s AND priority_order=1", (self.elder,))
+
+    def test_group_binding(self):
+        self.assertEqual(self.call("U-daughter", "POST", "settings/group", {"group_id": "X"}).status_code, 400)
+        try:
+            data = self.call("U-daughter", "POST", "settings/group", {"group_id": "C" + "a" * 32})
+            self.assertTrue(data.get_json()["group"])
+        finally:
+            self.sql("DELETE FROM family_line_groups WHERE line_group_id LIKE 'Caaa%'")
+
+    def test_family_menu_falls_back_until_published(self):
+        app = self.app
+        reply = lambda code, body: SimpleNamespace(status_code=code, json=lambda: body)
+        with patch.object(app, "get_role_rich_menu_id", return_value="old"), patch.object(app, "link_rich_menu") as link, \
+                patch.object(app, "record_rich_menu_binding"), patch.object(app.requests, "get") as get:
+            get.return_value = reply(404, {})
+            self.assertEqual(app.bind_role_rich_menu("U-daughter", "family"), "old")
+            get.return_value = reply(200, {"richMenuId": "new"})
+            self.assertEqual(app.bind_role_rich_menu("U-daughter", "family"), "new")
+            self.assertEqual(app.bind_role_rich_menu("U-elder", "elderly"), "old")
+            self.assertEqual([c.args[1] for c in link.call_args_list], ["old", "new", "old"])
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from Health_Adapter import health_store
 from Health_Adapter import timeline as health_timeline
 from liff import receipts as liff_receipts
 from liff.care_api import care_language, care_url, register_care
-from liff.elder_api import register_liff
+from liff.elder_api import medications_payload, register_liff
 from openai import OpenAI
 from medications import care_ask, care_log, reminders
 from medications.medication_analyzer import analyze_medication_image
@@ -29,9 +29,11 @@ from medications.medication_rag import enrich_medication_result
 from medications import medication_pick
 from medications.medication_performance import MedicationPerformance
 from medications.prescription_import import import_message, import_prescription
+from roles import family_settings
 from roles.master_roles import MasterRoles
 from RAG.rag import memory as rag_memory
 
+from Richmenu.family_liff_menu import ALIAS as FAMILY_LIFF_ALIAS
 from Richmenu.richmenu_manager import get_home_rich_menu_id
 from Richmenu.richmenu_paths import project_root, static_root
 
@@ -1208,10 +1210,25 @@ def temporary_rich_menu_cleanup_worker():
         time.sleep(TEMP_RICH_MENU_CLEANUP_SECONDS)
 
 
+def family_liff_menu_id():
+    """家屬新主選單（按鈕開 LIFF）的 ID。還沒發佈或已還原時回傳 None，沿用舊選單。"""
+    if not care_url("family"):
+        return None
+    try:
+        response = requests.get(
+            f"https://api.line.me/v2/bot/richmenu/alias/{FAMILY_LIFF_ALIAS}",
+            headers={"Authorization": f"Bearer {CHANNEL_ACCESS_TOKEN}"}, timeout=20,
+        )
+        return response.json().get("richMenuId") if response.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        app.logger.warning("Family LIFF menu lookup failed")
+        return None
+
+
 def bind_role_rich_menu(user_id, role):
     # 看護首頁依目前有效指派數量動態選擇。
-    rich_menu_id = None
-    if role != "caregiver":
+    rich_menu_id = family_liff_menu_id() if role == "family" else None
+    if role != "caregiver" and not rich_menu_id:
         rich_menu_id = get_role_rich_menu_id(role)
 
     if role != "caregiver" and not rich_menu_id:
@@ -1618,8 +1635,8 @@ def ensure_today_scheduled_log(patient_id, medication):
         connection.close()
 
 
-def mark_elder_meal_taken(patient, meal_slot, reported_by, *, by_caregiver=False):
-    """登記整個時段已服藥。長者和看護共用同一筆紀錄；先登記的人和時間不會被後按的人蓋掉。"""
+def mark_elder_meal_taken(patient, meal_slot, reported_by, *, by_caregiver=False, who=None):
+    """登記整個時段已服藥。長者、看護、家屬共用同一筆紀錄；先登記的人和時間不會被後按的人蓋掉。"""
     medications = list_elder_today_medications(
         patient["patient_id"],
         meal_slot=meal_slot,
@@ -1637,7 +1654,7 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by, *, by_caregiver=False
         updated = []
         already_taken = []
         updated_schedule_ids = []
-        # 看護在預定時間 2 小時後才登記，算事後補登，會通知家屬。
+        # 看護或家屬在預定時間 2 小時後才登記，算事後補登。
         late = by_caregiver and now - datetime.combine(
             now.date(), min(item["schedule_time"] for item in medications), tzinfo=TAIPEI_TZ,
         ) > timedelta(hours=2)
@@ -1648,7 +1665,7 @@ def mark_elder_meal_taken(patient, meal_slot, reported_by, *, by_caregiver=False
                 medication["schedule_time"],
                 tzinfo=TAIPEI_TZ,
             )
-            who = "看護" if by_caregiver else "長者"
+            who = who or ("看護" if by_caregiver else "長者")
             note = f"{who}確認已服用{ELDER_MEAL_LABELS[meal_slot]}"
             cursor.execute(
                 """
@@ -6455,7 +6472,7 @@ def is_private_chat(event):
     return getattr(getattr(event, "source", None), "type", None) == "user"
 
 
-def timeline_url(line_user_id, patient):
+def timeline_url(line_user_id, patient, days=health_timeline.DEFAULT_DAYS, pdf=False):
     """建立一條看診資料（就診時間線）連結；未設定公開網址時回傳 None。"""
     base = public_base_url()
     if not base:
@@ -6466,7 +6483,7 @@ def timeline_url(line_user_id, patient):
         with connection:
             with connection.cursor() as cursor:
                 token = health_timeline.create_link(
-                    cursor, patient["patient_id"], user["id"] if user else None)
+                    cursor, patient["patient_id"], user["id"] if user else None, days=days, pdf=pdf)
     finally:
         connection.close()
     return f"{base}/health/timeline/{token}"
@@ -7183,7 +7200,90 @@ health_timeline.register_timeline(
     app,
     get_db_connection,
     refresh=google_health.sync_patient if google_health else None,
+    medicines=lambda patient_id: report_medicines(patient_id),
+    now=lambda: taipei_now(),
 )
+
+
+def db_call(work, *args):
+    """在一個 transaction 裡執行 work(cursor, *args)。"""
+    connection = get_db_connection()
+    try:
+        with connection, connection.cursor() as cursor:
+            return work(cursor, *args)
+    finally:
+        connection.close()
+
+
+def family_for(line_user_id, user_id, patient):
+    """家屬和目前長者共同的家庭；還沒有長者時，用（或建立）本人的家庭。"""
+    family = db_call(family_settings.family_of, user_id, patient["user_id"]) if patient else None
+    return family or {"id": ensure_family_admin(line_user_id)["id"], "admin": True}
+
+
+def family_contacts(patient_id):
+    return [{key: row[key] for key in ("priority", "name", "relationship", "phone")}
+            for row in db_call(family_settings.emergency_contacts, patient_id)]
+
+
+def save_family_contact(patient_id, priority, name, relationship, phone):
+    """只改電話或關係時，保留原本綁定的 LINE 帳號；換人時清掉，避免 SOS 傳給前一位。"""
+    old = next((row for row in db_call(family_settings.emergency_contacts, patient_id) if row["priority"] == priority), None)
+    upsert_family_emergency_contact(patient_id, priority, name, relationship, phone,
+                                    old["line"] if old and old["name"] == name else None)
+
+
+# 印尼文、越南文是機器翻譯，尚未經母語者校對。
+ASSIGNMENT_TEXT = {
+    "en": ("You are now caring for {name}. Open the menu to start.", "You are no longer assigned to {name}."),
+    "id": ("Anda sekarang merawat {name}. Buka menu untuk mulai.", "Anda tidak lagi ditugaskan untuk {name}."),
+    "vi": ("Bây giờ bạn chăm sóc {name}. Hãy mở menu để bắt đầu.", "Bạn không còn được phân công chăm sóc {name}."),
+    "zh": ("您已被指派照顧{name}。請開啟選單開始使用。", "您已不再負責照顧{name}。"),
+}
+
+
+def tell_caregiver_assignment(caregiver_user_id, patient, assigned):
+    """指派或解除時私訊看護一則。通知失敗不影響已完成的設定。"""
+    try:
+        line_id = db_call(lambda cursor: (cursor.execute(
+            "SELECT line_user_id FROM app_users WHERE id=%s", (caregiver_user_id,)), cursor.fetchone())[1])[0]
+        text = ASSIGNMENT_TEXT[care_language((get_user(line_id) or {}).get("language"))][0 if assigned else 1]
+        api_client, messaging_api = get_messaging_api()
+        try:
+            messaging_api.push_message(PushMessageRequest(
+                to=line_id, messages=[TextMessage(text=text.format(name=patient["patient_name"]))]))
+        finally:
+            api_client.close()
+    except Exception:
+        app.logger.error("Caregiver assignment notice failed: %s", type(sys.exc_info()[1]).__name__)
+
+
+def report_medicines(patient_id):
+    """看診報告的「目前用藥」。"""
+    rows = medications_payload(LIFF_SERVICES, {"patient_id": patient_id, "patient_name": ""})["current"]
+    return [{
+        "name": row["name"], "dosage": row["dosage"], "usage": row["instructions"],
+        "left": "，".join(filter(None, (
+            f"{row['remaining']} {row['unit']}" if row["remaining"] is not None else "",
+            f"約 {max(0, row['days_left'])} 天" if row["days_left"] is not None else ""))) or "無資料",
+    } for row in rows if not row.get("upcoming")]
+
+
+def family_summary(patient, days):
+    """看診摘要頁：和報告同一份資料，只取手機上要看的部分。"""
+    report = db_call(health_timeline.report_for, patient["patient_id"], days, None, taipei_now())
+    grid = report["grid"]
+    items = sorted([{**item, "refused": False} for item in report["symptoms"]]
+                   + [{**item, "refused": True} for item in report["refusals"]], key=lambda item: item["at"], reverse=True)
+    return {
+        "days": days, "registered": report["registered"], "expected": report["expected"], "heart": bool(report["heart"]),
+        "chart": health_timeline.chart(report, 340, 190, 13, 6 if days == 30 else 1),
+        "grid": {"days": [f"{day.month}/{day.day}" for day in grid["days"]],
+                 "rows": [{"name": row["name"], "cells": row["cells"]} for row in grid["rows"]]},
+        "reports": [{"at": item["at"].astimezone(TAIPEI_TZ).strftime("%m/%d %H:%M"), "type": item["type"],
+                     "by": item["by"], "refused": item["refused"]} for item in items[:10]],
+        "reports_total": len(items),
+    }
 
 
 LIFF_SERVICES = SimpleNamespace(
@@ -7236,6 +7336,28 @@ register_care(app, SimpleNamespace(
     restore_event=restore_patient_calendar_event,
     normalize_slot=normalize_meal_slot,
     deleted_events=deleted_calendar_event_ids,
+    # 以下只有家屬頁面用到。
+    parse_qty=_parse_numeric_quantity,
+    fix_quantity=save_inventory_adjustment,
+    medicines=lambda patient: medications_payload(LIFF_SERVICES, patient),
+    bags=list_medication_bag_records,
+    abnormal=lambda patient_id: list_patient_abnormal_reports(patient_id, 8),
+    summary=family_summary,
+    family_for=family_for,
+    members=list_family_members,
+    find_user=get_app_user_by_line_id,
+    bind_member=bind_member_to_family,
+    ensure_patient=ensure_patient_for_elder_user,
+    remove_elder=remove_elder_from_family,
+    assign=assign_caregiver,
+    assigned=lambda elder_id: db_call(family_settings.assigned_caregivers, elder_id),
+    unassign=lambda caregiver_id, elder_id: db_call(family_settings.unassign_caregiver, caregiver_id, elder_id),
+    remove_family=lambda family_id, user_id: db_call(family_settings.remove_family_member, family_id, user_id),
+    emergency=family_contacts,
+    save_contact=save_family_contact,
+    has_group=lambda family_id: db_call(family_settings.has_group, family_id),
+    bind_group=bind_group_to_family,
+    tell_caregiver=tell_caregiver_assignment,
 ))
 
 

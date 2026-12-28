@@ -1,6 +1,6 @@
 /* 安心藥管家：看護與家屬頁面 /liff/care/<page>?p=<長者>
  * 看護：today、history、medicines、photo、report、calendar、patients
- * 家屬：family（狀況、通知、修改紀錄）、calendar
+ * 家屬：family（今日狀況）、history、medicines、calendar、summary、settings，畫面在 family.js
  * 長者從群組卡片點進來時，轉到原本的長者頁面。
  * 每個 API 都帶 ID token，後端會再檢查這個人有沒有這位長者的權限。 */
 (() => {
@@ -13,9 +13,12 @@
   const SLOT = {breakfast: 's0', lunch: 's1', dinner: 's2', bedtime: 's3'};
   const ISSUES = [['refuse_service', 'refuse', 'r0'], ['body_discomfort', 'unwell', 'r1'], ['vomiting', 'vomit', 'r2'], ['missing_medication', 'search', 'r3']];
   const COLORS = ['#5b4694', '#0f6f66', '#8a4b12', '#8a2f5b', '#2f5f8a'];
+  const FAMILY_COLORS = ['#1a7d4a', '#0f6f8a', '#8a4b12', '#5b4694', '#8a2f5b'];
+  const FAMILY_PAGES = ['family', 'history', 'medicines', 'calendar', 'summary', 'settings', 'patients'];
   const PAGES = {
     today: ['today', 'pill'], history: ['today', 'pill'], medicines: ['meds', 'meds'], photo: ['photo', 'camera'],
-    report: ['report', 'warn'], calendar: ['cal', 'calendar'], patients: ['choose', 'family'], family: [null, 'family'],
+    report: ['report', 'warn'], calendar: ['cal', 'calendar'], patients: ['choose', 'family'],
+    family: [null, 'pill'], summary: [null, 'doc'], settings: [null, 'family'],
   };
   // 行程名稱存中文，家屬看得懂；看護頁面顯示成看護的語言。
   const TITLES = {'回診': 'e0', '領藥': 'e1'};
@@ -24,7 +27,11 @@
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
   const t = (key, values = {}) => TEXT[key][ORDER.indexOf(lang)].replace(/\{(\w+)\}/g, (_, x) => values[x] ?? '');
-  const img = name => `<img src="${(window.CARE_ICONS || {})[name] || `/liff/care-static/icons/${name}.jpg`}" alt="">`;
+  const DRAWN = {
+    bars: '<rect x="5" y="25" width="9" height="17" rx="2" fill="#1b66c4"/><rect x="19" y="14" width="9" height="28" rx="2" fill="#1f8f56"/><rect x="33" y="6" width="9" height="36" rx="2" fill="#ffb400"/>',
+    doc: '<path d="M9 3h20l10 10v32H9z" fill="#eaf2fb" stroke="#1b66c4" stroke-width="2.5"/><path d="M29 3v10h10" fill="#bcd6f3" stroke="#1b66c4" stroke-width="2.5"/><path d="M24 18v14M17 25h14" stroke="#d8334a" stroke-width="5"/><path d="M16 38h16" stroke="#1b66c4" stroke-width="2.5"/>',
+  };
+  const img = name => DRAWN[name] ? `<svg class="ic" viewBox="0 0 48 48" aria-hidden="true">${DRAWN[name]}</svg>` : `<img src="${(window.CARE_ICONS || {})[name] || `/liff/care-static/icons/${name}.jpg`}" alt="">`;
   const svg = (size, d) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
     ok: '<path d="M5 13l4.5 4.5L19 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', swap: '<path d="M4 8h14l-4-4M20 16H6l4 4"/>',
@@ -33,6 +40,7 @@
   };
   const patient = () => me.patients.find(x => x.id === pid);
   const isFamily = () => me.role === 'family';
+  const color = i => (isFamily() ? FAMILY_COLORS : COLORS)[i % COLORS.length];
   const pad = n => String(n).padStart(2, '0');
   const slotName = s => SLOT[s] ? t(SLOT[s]) : t('e2');
   const day = iso => { const [y, m, d] = iso.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
@@ -46,11 +54,12 @@
   function fail(message) {
     app.innerHTML = `<div class="fail"><p>${esc(message)}</p><button class="pri" data-a="reload">${esc(t('reload'))}</button></div>`;
   }
-  async function api(method, path, body, needPatient = true) {
+  async function api(method, path, body, needPatient = true, extra = {}) {
     const token = liff.getIDToken();
     if (!token) { liff.login({redirectUri: location.href}); throw new Error(t('failed')); }
     const form = body instanceof FormData;
-    const response = await fetch('/liff/api/care/' + path + (needPatient ? '?p=' + encodeURIComponent(pid) : ''), {
+    const query = new URLSearchParams({...(needPatient && pid ? {p: pid} : {}), ...extra}).toString();
+    const response = await fetch('/liff/api/care/' + path + (query ? '?' + query : ''), {
       method, headers: Object.assign({Authorization: 'Bearer ' + token}, body && !form ? {'Content-Type': 'application/json'} : {}),
       body: form ? body : body ? JSON.stringify(body) : undefined,
     });
@@ -148,26 +157,18 @@
             ${e.changed ? `<span class="by">${esc(t('lastby', {w: account(e.changed), t: e.changed.at}))}</span>` : ''}
             ${view.del === e.id ? `<div class="warnb"><span>${t('sure')}</span><button class="red" data-a="remove" data-v="${esc(e.id)}">${t('yes')}</button><button class="sec" data-a="del" data-v="">${t('no')}</button></div>`
               : `<div class="btns"><button class="pri" data-a="edit" data-v="${esc(e.id)}">${t('edit')}</button><button class="sec dl" data-a="del" data-v="${esc(e.id)}">${t('del')}</button></div>`}</div>`;
-        }).join('') + `<p class="hint">${t('famadd')}</p>`;
+        }).join('') + (isFamily() ? `<div class="card"><div class="perm" style="margin:0"><span>允許長者修改行事曆</span><button class="sw" role="switch" data-a="allow" aria-checked="${data.elder_calendar}" aria-label="允許長者修改行事曆"></button></div><small>有看護時，長者預設只能看。</small></div>`
+          : `<p class="hint">${t('famadd')}</p>`);
     },
     patients() {
+      if (isFamily()) return me.patients.map((p, i) => `<button class="pt" data-a="patient" data-v="${esc(p.id)}"><i style="background:${color(i)}">${i + 1}</i><span><b>${esc(p.name)}</b></span>${svg(24, I.next)}</button>`).join('')
+        || '<div class="card"><b>還沒有長者</b><span>請先新增長者，才看得到服藥和其他紀錄。</span><button class="pri" data-a="go" data-v="settings">新增長者</button></div>';
       return me.patients.map((p, i) => {
         const due = p.slots.find(s => s.state === 'now'), miss = p.slots.find(s => s.state === 'past'), next = p.slots.find(s => s.state === 'next');
         const [cls, text, color] = due ? ['due', `${slotName(due.slot)}: ${t('now')}`, 'o'] : miss ? ['', t('norecn', {s: slotName(miss.slot)}), 'd']
           : next ? ['', t('next', {s: slotName(next.slot), t: next.time || ''}), 'n'] : ['ok', t(p.slots.length ? 'donetoday' : 'nomed'), 'g'];
         return `<button class="pt ${cls}" data-a="patient" data-v="${esc(p.id)}"><i style="background:${COLORS[i % COLORS.length]}">${i + 1}</i><span class="${color}"><b>${esc(p.name)}</b>${esc(text)}</span>${svg(24, I.next)}</button>`;
       }).join('') || `<div class="hero none"><h3 style="color:var(--ink)">${t('nopat')}</h3></div>`;
-    },
-    family() {
-      const list = view.all ? data.feed : data.feed.filter(x => x.important);
-      return `<div class="lbl">今天服藥</div><div class="list">${todayRows(data.today.slots, false) || '<div class="row">今天沒有要吃的藥</div>'}</div>
-        <button class="pri" data-a="go" data-v="calendar">行事曆</button>
-        <div class="tabs"><button data-a="feed" data-v="" aria-pressed="${!view.all}">重要紀錄</button><button data-a="feed" data-v="all" aria-pressed="${!!view.all}">全部紀錄</button></div>
-        ${list.map(x => `<article class="lg ${x.alert ? 'al' : ''}"><header><b>${esc(x.title)}</b><span>${esc(x.at)}</span></header><span class="ac">${esc(x.account)}</span>
-          ${x.item ? `<span>${esc(x.item)}</span>` : ''}${x.before ? `<span>改前：<s>${esc(x.before)}</s></span>` : ''}${x.after ? `<span>${x.before ? '改後' : '內容'}：${esc(x.after)}</span>` : ''}
-          ${x.restore ? `<button data-a="restore" data-v="${esc(x.restore)}">復原這個行程</button>` : ''}</article>`).join('') || '<p class="hint">目前沒有紀錄。</p>'}
-        <div class="card"><div class="perm" style="margin:0"><span>允許長者修改行事曆</span><button class="sw" role="switch" data-a="allow" aria-checked="${data.elder_calendar}" aria-label="允許長者修改行事曆"></button></div>
-        <small>紀錄只會增加，不能修改或刪除。系統認的是帳號，不能確認當時是誰拿著手機。</small></div>`;
     },
   };
   function form() {
@@ -178,29 +179,39 @@
       <label class="w">${t('date')}<input class="i" type="date" data-f="date" min="${data.min.slice(0, 10)}" value="${esc(f.date)}"></label>
       <label class="w">${t('time')}<input class="i" type="time" data-f="time" value="${esc(f.time)}"></label>
       <label class="w">${t('place')}<input class="i" type="text" maxlength="100" data-f="location" value="${esc(f.location)}"></label></div>
-      ${view.err ? `<p class="err" role="alert">${t('bad')}</p>` : ''}<button class="give" data-a="save">${t('save')}</button><button class="sec" data-a="cancel">${t('cancel')}</button><p class="hint">${t('famadd')}</p>`;
+      ${view.err ? `<p class="err" role="alert">${t('bad')}</p>` : ''}<button class="give" data-a="save">${t('save')}</button><button class="sec" data-a="cancel">${t('cancel')}</button>${isFamily() ? '' : `<p class="hint">${t('famadd')}</p>`}`;
   }
 
   function draw() {
     document.documentElement.lang = LOCALE[lang];
-    const [key, icon] = PAGES[page], title = key ? t(key) : '目前狀況', p = patient();
+    const [title, icon] = isFamily() ? family.PAGE[page] : [t(PAGES[page][0]), PAGES[page][1]], p = patient();
+    document.documentElement.classList.toggle('fam', isFamily());
     document.title = title;
-    const n = me.patients.indexOf(p), color = COLORS[Math.max(0, n) % COLORS.length];
-    const who = p && page !== 'patients' ? `<div class="who" style="background:${color}"><i style="color:${color}">${n + 1}</i><b>${esc(p.name)}</b>${me.patients.length > 1 ? `<button data-a="go" data-v="patients">${svg(18, I.swap)}${t('ch')}</button>` : ''}</div>` : '';
-    app.innerHTML = `<div class="lt">${img(icon)}<h2>${esc(title)}</h2></div>${who}<div class="body">${DRAW[page]()}</div><div class="foot"><button data-a="close">${t('tomenu')}</button></div>`;
+    const n = me.patients.indexOf(p), tone = color(Math.max(0, n));
+    const who = p && page !== 'patients' ? `<div class="who" style="background:${tone}"><i style="color:${tone}">${n + 1}</i><b>${esc(p.name)}</b>${me.patients.length > 1 ? `<button data-a="go" data-v="patients">${svg(18, I.swap)}${t('ch')}</button>` : ''}</div>` : '';
+    app.innerHTML = `<div class="lt">${img(icon)}<h2>${esc(title)}</h2></div>${who}<div class="body">${(isFamily() && family.DRAW[page] || DRAW[page])()}</div><div class="foot"><button data-a="close">${t('tomenu')}</button></div>`;
   }
 
   /* ---------- 載入 ---------- */
-  const LOAD = {today: 'today', history: 'history', medicines: 'medicines', calendar: 'calendar', family: 'family'};
+  const LOAD = {today: 'today', history: 'history', medicines: 'medicines', calendar: 'calendar', family: 'family', summary: 'summary', settings: 'settings'};
+  const family = window.CARE_FAMILY({
+    esc, img, api, toast, go, patient, account: by => account(by), draw: () => draw(),
+    get data() { return data; }, set data(value) { data = value; },
+    get view() { return view; }, set view(value) { view = value; },
+    get page() { return page; },
+    setPatients(list) { me.patients = list; if (!patient()) pid = list.length ? list[0].id : null; },
+  });
   async function go(next, state = {}) {
     if (page !== 'patients') back = page;
     const mine = ++seq;
-    if (isFamily() && !['family', 'calendar', 'patients'].includes(next)) next = 'family';
-    if (!me.patients.length) next = 'patients';
-    if (next !== 'patients' && !patient()) next = 'patients';
+    if (isFamily() ? !FAMILY_PAGES.includes(next) : ['family', 'summary', 'settings'].includes(next)) next = isFamily() ? 'family' : 'today';
+    // 家屬還沒有長者時，只能先到「家庭與設定」新增。
+    if (!patient() && !(isFamily() && next === 'settings' && !me.patients.length)) next = 'patients';
     try {
       if (next === 'patients' && me.role === 'caregiver') me = await api('GET', 'me', null, false);
-      const loaded = LOAD[next] ? await api('GET', LOAD[next]) : null;
+      const old = view; view = state; // 天數寫在網址裡，要先用新的狀態
+      const extra = isFamily() && family.LOAD[next] ? family.LOAD[next]() : {}; view = old;
+      const loaded = LOAD[next] ? await api('GET', LOAD[next], null, true, extra) : null;
       if (mine !== seq) return; // 換患者或換頁後，舊的回應不能蓋掉新畫面
       data = loaded; page = next;
       view = Object.assign(next === 'report' ? {on: [], text: ''} : {}, state);
@@ -285,7 +296,7 @@
     if (!button || button.disabled || button.getAttribute('aria-busy') === 'true') return;
     button.setAttribute('aria-busy', 'true'); // 送出期間不能連按兩次
     const y = window.scrollY, before = view;
-    try { await ACT[button.dataset.a](button.dataset.v); if (view === before) window.scrollTo(0, y); }
+    try { await (isFamily() && family.ACT[button.dataset.a] || ACT[button.dataset.a])(button.dataset.v); if (view === before) window.scrollTo(0, y); }
     catch (error) { toast(error.message); }
     if (button.isConnected) button.removeAttribute('aria-busy');
     const ask = app.querySelector('.warnb'); if (ask) ask.scrollIntoView({block: 'center'});
@@ -294,6 +305,7 @@
     const field = event.target.dataset.f;
     if (!field) return;
     if (view.form) view.form[field] = event.target.value;
+    else if (isFamily()) view[field] = event.target.value;
     else { view[field] = event.target.value; const b = document.getElementById('send'); if (b) b.disabled = !(view.on.length || view.text.trim()); }
   });
   app.addEventListener('change', event => {
@@ -304,7 +316,7 @@
   });
   // 手機放著再打開時，別人可能已經登記過，重新讀取再顯示。
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && me && ['today', 'family'].includes(page) && data && !view.undo) go(page, {all: view.all});
+    if (!document.hidden && me && ['today', 'family'].includes(page) && data && !view.undo && !view.fix) go(page, {all: view.all});
   });
 
   async function start() {
@@ -322,10 +334,10 @@
     // 網址指定的長者優先；沒指定時，看護用上次選的，只有一位就直接用，否則先選。
     pid = [asked, me.selected].find(id => me.patients.some(x => x.id === id)) || (me.patients.length === 1 ? me.patients[0].id : null);
     page = PAGES[wanted] ? wanted : 'today';
+    if (isFamily() && !FAMILY_PAGES.includes(page)) page = 'family';
     if (me.role === 'caregiver' && pid && pid !== me.selected) await api('POST', 'select', {}).catch(() => {});
     back = page === 'patients' ? 'today' : page;
-    if (!pid && page !== 'patients') { page = 'patients'; }
-    await go(pid ? (wanted === 'patients' ? 'patients' : page) : 'patients');
+    await go(page);
   }
   start();
 })();

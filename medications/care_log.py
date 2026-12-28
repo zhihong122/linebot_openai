@@ -22,11 +22,21 @@ ACTIONS = {
     "medication_stop": "停用藥物",
     "report": "看護異常回報",
     "sos": "緊急 SOS",
+    "stock_fix": "修正剩餘藥量",
+    "elder_add": "加入長者",
+    "elder_remove": "移除長者",
+    "caregiver_add": "指派看護",
+    "caregiver_remove": "解除看護",
+    "member_add": "加入家屬",
+    "member_remove": "移除家屬",
+    "contact_edit": "修改緊急聯絡人",
+    "group_bind": "綁定家庭群組",
 }
 # 只有這些動作會立即私訊家屬，其他只留紀錄（LINE 推播有每月則數上限）。
 TELL = {"dose_refused", "medication_stop", "report", "sos"}
 # 家屬頁「重要紀錄」分頁：不一定有私訊，但家屬應該看得到。
-IMPORTANT = TELL | {"dose_late", "dose_unset", "calendar_move", "calendar_delete"}
+IMPORTANT = TELL | {"dose_late", "dose_unset", "calendar_move", "calendar_delete",
+                    "caregiver_add", "caregiver_remove", "member_add", "member_remove", "contact_edit"}
 
 DDL = """
 CREATE TABLE IF NOT EXISTS care_change_log (
