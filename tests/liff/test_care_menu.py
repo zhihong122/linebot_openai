@@ -92,7 +92,8 @@ class Menu(unittest.TestCase):
 
     def test_bulk_link_skips_malformed_ids(self):
         from types import SimpleNamespace
-        from Richmenu import publish_caregiver_liff as pub
+        with patch.dict("os.environ", {"CHANNEL_ACCESS_TOKEN": "test"}):
+            from Richmenu import publish_caregiver_liff as pub
         good, sent = "U" + "0a" * 16, []
         post = lambda *a, **k: sent.append(k["json"]["userIds"]) or SimpleNamespace(status_code=202)
         with patch.object(pub.requests, "post", post), patch("builtins.print"):
