@@ -90,6 +90,16 @@ class Menu(unittest.TestCase):
                     pub.main()
                 self.assertEqual(calls, expected)
 
+    def test_bulk_link_skips_malformed_ids(self):
+        from types import SimpleNamespace
+        from Richmenu import publish_caregiver_liff as pub
+        good, sent = "U" + "0a" * 16, []
+        post = lambda *a, **k: sent.append(k["json"]["userIds"]) or SimpleNamespace(status_code=202)
+        with patch.object(pub.requests, "post", post), patch("builtins.print"):
+            self.assertEqual(pub.bulk_link("menu", ["U-test", good, ""]), 1)
+            self.assertEqual(pub.bulk_link("menu", ["U-test"]), 0)
+        self.assertEqual(sent, [[good]])
+
 
 if __name__ == "__main__":
     unittest.main()
