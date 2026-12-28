@@ -12,6 +12,7 @@
 """
 import argparse
 import os
+import re
 
 import requests
 
@@ -42,11 +43,18 @@ def alias_menu(name):
 
 
 def bulk_link(menu_id, users):
+    """綁定選單，回傳實際送出的人數。資料庫裡格式不對的 ID（例如測試資料）先跳過，
+    因為只要有一個不對，LINE 就會退回整批。"""
+    valid = [user for user in users if re.fullmatch(r"U[0-9a-f]{32}", user)]
+    if len(valid) < len(users):
+        print(f"略過 {len(users) - len(valid)} 個格式不正確的 LINE User ID")
+    users = valid
     for start in range(0, len(users), 500):
         response = requests.post(f"{API_BASE}/richmenu/bulk/link", headers=HEADERS, timeout=30,
                                  json={"richMenuId": menu_id, "userIds": users[start:start + 500]})
         if response.status_code != 202:
             raise RuntimeError(f"綁定失敗：HTTP {response.status_code} {response.text}")
+    return len(users)
 
 
 def main():
@@ -70,11 +78,11 @@ def main():
         old = alias_menu("caregiver_main")
         if not old:
             raise SystemExit("找不到舊選單 caregiver_main，未變更。")
-        bulk_link(old, [row[0] for row in users])
+        linked = bulk_link(old, [row[0] for row in users])
         for language in ("en", "zh", "id", "vi"):
             for name in ("main", "sos"):
                 requests.delete(f"{API_BASE}/richmenu/alias/cgl_{name}_{language}", headers=HEADERS, timeout=30)
-        print(f"已改回舊選單：{len(users)} 位看護")
+        print(f"已改回舊選單：{linked} 位看護")
         return
 
     languages = care_languages()
@@ -92,9 +100,8 @@ def main():
         create_rich_menu_set("caregiver", IMAGE_DIR, definitions(language))
     for language in languages:
         targets = [row[0] for row in users if care_language(row[1]) == language]
-        if targets:
-            bulk_link(alias_menu(f"cgl_main_{language}"), targets)
-        print(f"{language}：已綁定 {len(targets)} 位看護")
+        linked = bulk_link(alias_menu(f"cgl_main_{language}"), targets)
+        print(f"{language}：已綁定 {linked} 位看護")
     print("完成。")
 
 

@@ -60,9 +60,7 @@ def main():
         response = requests.delete(f"{API_BASE}/richmenu/alias/{ALIAS}", headers=HEADERS, timeout=30)
         if response.status_code not in (200, 404):
             raise SystemExit(f"移除 alias 失敗：HTTP {response.status_code}，未變更。")
-        if users:
-            bulk_link(old, users)
-        print(f"已改回舊選單：{len(users)} 位家屬")
+        print(f"已改回舊選單：{bulk_link(old, users)} 位家屬")
         return
 
     menu = definitions()
@@ -73,9 +71,7 @@ def main():
         print("只顯示計畫，未變更。確認後加上 --apply。")
         return
     new = create_rich_menu_set("family", IMAGE_DIR, menu)["main"]
-    if users:
-        bulk_link(new, users)
-    print(f"完成。已綁定 {len(users)} 位家屬。")
+    print(f"完成。已綁定 {bulk_link(new, users)} 位家屬。")
 
 
 if __name__ == "__main__":
