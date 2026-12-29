@@ -17,59 +17,9 @@
     if (beforeClose) { const f = beforeClose; beforeClose = null; await f(); }
     liff.closeWindow();
   }
-  /* ---------- 語言 ----------
-   * 順序：使用者手動選過的 → LINE App 語言（SDK 取不到時會改用手機瀏覽器語言）→ 中文。
-   * 不是中文、也不在 LANGS 裡的語言（例如菲律賓文）顯示英文。翻譯表在 i18n.js。
-   * 送回後端的值（症狀、停用原因）和聊天室紀錄一律維持中文，家屬才看得懂。 */
-  const LANGS = [['zh', '中文'], ['en', 'English'], ['id', 'Bahasa Indonesia'], ['vi', 'Tiếng Việt']];
-  const LANG_KEY = 'liff_lang';
-  function detectLang() {
-    let v = '';
-    try { v = localStorage.getItem(LANG_KEY) || ''; } catch (_) { /* 無法使用儲存空間 */ }
-    if (LANGS.some(l => l[0] === v)) return v;
-    v = '';
-    try { v = liff.getAppLanguage() || ''; } catch (_) { /* 舊版 SDK */ }
-    v = (v || navigator.language || 'zh').toLowerCase().split(/[-_]/)[0];
-    if (v === 'in') v = 'id'; // 印尼文的舊代碼
-    return LANGS.some(l => l[0] === v) ? v : 'en';
-  }
-  let lang = detectLang();
-  const zh = () => lang === 'zh';
-  const has = k => Object.prototype.hasOwnProperty.call(window.LIFF_I18N || {}, k);
-  // t('中文原文', {變數})：填入 HTML 的變數由呼叫端先 esc()。
-  const t = (k, v) => {
-    const i = LANGS.findIndex(l => l[0] === lang) - 1;
-    const text = i >= 0 && has(k) ? window.LIFF_I18N[k][i] : k;
-    return v ? text.replace(/\{(\w+)\}/g, (m, n) => (n in v ? v[n] : m)) : text;
-  };
-  // 句子裡帶餐別：餐別改小寫，再把句首改大寫。
-  const tSlot = (k, name) => {
-    const x = t(k, {slot: zh() ? name : t(name).toLowerCase()});
-    return x.charAt(0).toUpperCase() + x.slice(1);
-  };
-  // 後端傳來的訊息：有翻譯就翻；沒有就顯示通用說明並附上原文。
-  const tMsg = m => {
-    m = String(m ?? '');
-    if (zh() || !m || has(m)) return t(m);
-    const at = m.match(/^排程最近執行：(.+)。$/);
-    if (at) return t('排程最近執行：{at}。', {at: at[1]});
-    return /[\u4e00-\u9fff]/.test(m) ? `${t('系統暫時無法完成，請稍後再試。')} (${m})` : m;
-  };
-  // 藥袋資料保留原文，後面附翻譯，方便和藥袋核對。只翻「數字＋單位」和固定的飯前飯後，其他不猜。
-  const tUnit = u => (zh() || !has(u) ? u : `${u} (${t(u)})`);
-  const doseHelp = d => {
-    if (zh()) return '';
-    const m = String(d ?? '').trim().match(/^(\d+(?:\.\d+)?)\s*(顆|粒|錠|包|毫升|份)$/);
-    return m ? `${m[1]} ${t(m[2])}` : d === '未標示' ? t(d) : '';
-  };
-  const relation = x => (zh() || !has(x) ? x : `${x} (${t(x)})`);
-  const langSelect = () => `<label class="lang"><i class="ti ti-language" aria-hidden="true"></i><select id="lang" aria-label="Language / 語言">${LANGS.map(([c, n]) => `<option value="${c}" ${c === lang ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`;
-  async function setLang(next) {
-    if (beforeClose) { const f = beforeClose; beforeClose = null; await f(); }
-    lang = next;
-    try { localStorage.setItem(LANG_KEY, next); } catch (_) { /* 這次有效，下次重新偵測 */ }
-    openPage();
-  }
+  // 長者頁面固定中文，不提供語言切換，避免誤觸後切不回來。
+  // t('中文', {變數})：把 {變數} 換成值；填入 HTML 的變數由呼叫端先 esc()。
+  const t = (k, v) => v ? k.replace(/\{(\w+)\}/g, (m, n) => (n in v ? v[n] : m)) : k;
   const UNDO_MS = 6000;
   const WD = '日一二三四五六';
   const REASONS = ['服用後不舒服', '醫師指示停用', '暫時沒有服用'];
@@ -91,11 +41,11 @@
   const pad = n => String(n).padStart(2, '0');
   const toast = text => {
     const box = document.getElementById('toast');
-    box.textContent = tMsg(text); box.classList.add('on');
+    box.textContent = String(text ?? ''); box.classList.add('on');
     clearTimeout(toast.timer); toast.timer = setTimeout(() => box.classList.remove('on'), 2200);
   };
   const busy = (button, on) => { if (button) button.disabled = on; };
-  const fail = message => { app.innerHTML = `<div class="pad"><p class="err">${esc(tMsg(message))}</p><button class="sec" id="retry">${t('重新載入')}</button></div>`; $('#retry').onclick = () => location.reload(); };
+  const fail = message => { app.innerHTML = `<div class="pad"><p class="err">${esc(message)}</p><button class="sec" id="retry">${t('重新載入')}</button></div>`; $('#retry').onclick = () => location.reload(); };
 
   async function api(method, path, body) {
     const token = liff.getIDToken();
@@ -132,7 +82,6 @@
     if (!alive()) return;
     const [name, icon, color] = PAGE[page];
     document.documentElement.style.setProperty('--fc', color);
-    document.documentElement.lang = zh() ? 'zh-Hant' : lang;
     document.title = t(name);
     const badge = n => n.st === 'now' ? `<span class="badge">${t('現在')}</span>` : n.st === 'done' ? '<span class="badge ok">✓</span>' : '';
     let navHtml = '';
@@ -144,12 +93,11 @@
       navHtml = `<nav class="nav" style="grid-template-columns:repeat(${nav.length},1fr)" aria-label="${t('這一頁的部分')}">${nav.map((n, i) =>
         `<button data-j="${i}" class="${n.st || ''} ${nav.length <= 2 ? 'wide' : ''}">${img(n.ic)}<span class="no">${i + 1}</span>${t(n.t)}${badge(n)}</button>`).join('')}</nav>`;
     }
-    const head = style === 'chips' ? `<div class="langbar">${langSelect()}</div>` : `<header class="top">${img(icon)}<div><b>${t(name)}</b><small>${esc(sub)}</small></div>${langSelect()}</header>`;
+    const head = style === 'chips' ? '' : `<header class="top">${img(icon)}<div><b>${t(name)}</b><small>${esc(sub)}</small></div></header>`;
     // 每頁最下面固定「回到主選單」：關掉頁面，回到聊天室和主選單。
     const foot = `<div class="lf"><button class="home" id="home"><i class="ti ti-layout-grid" aria-hidden="true"></i> ${t('回到主選單')}</button></div>`;
     app.innerHTML = `${head}${navHtml}${body}${foot}`;
     const home = $('#home'); if (home) home.onclick = () => { busy(home, true); closePage(); };
-    const pick = $('#lang'); if (pick) pick.onchange = () => setLang(pick.value);
     $$('.nav [data-j]').forEach(b => b.onclick = () => document.getElementById('sx' + b.dataset.j).scrollIntoView({behavior: 'smooth', block: 'start'}));
     if (spyOff) spyOff();
     if (nav.length) {
@@ -176,7 +124,7 @@
     let data = null, undo = null, openSlot = null, askUnset = null;
     const mins = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
     const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
-    const drugs = s => `<ul class="dl">${s.items.map(x => `<li class="${x.status === 'taken' ? 'y' : ''}"><b>${esc(x.name)}</b><span>${esc(x.dose)}${doseHelp(x.dose) ? `<small>${esc(doseHelp(x.dose))}</small>` : ''}${x.relation ? `<small>${esc(relation(x.relation))}</small>` : ''}</span></li>`).join('')}</ul>`;
+    const drugs = s => `<ul class="dl">${s.items.map(x => `<li class="${x.status === 'taken' ? 'y' : ''}"><b>${esc(x.name)}</b><span>${esc(x.dose)}${x.relation ? `<small>${esc(x.relation)}</small>` : ''}</span></li>`).join('')}</ul>`;
     // 只能改自己登記的；看護登記的要請看護或家屬改，避免以為沒吃又吃一次。
     const unsetBox = s => !s.can_unset ? (s.items.some(x => x.by_caregiver) ? `<p class="keep">${t('這是看護登記的，請不要再吃一次。有錯請告訴看護或家屬。')}</p>` : s.items.some(x => x.by_family) ? `<p class="keep">${t('這是家屬登記的，請不要再吃一次。有錯請告訴家屬。')}</p>` : '')
       : askUnset === s.slot ? `<div class="warn"><b>${t('確定還沒吃嗎？家屬看得到這次修改。')}</b><div class="two"><button class="sec" data-ask-unset="">${t('取消')}</button><button class="go red sm" data-unset="${esc(s.slot)}">${t('對，還沒吃')}</button></div></div>`
@@ -191,13 +139,13 @@
       else if (!hero) heroHtml = `<section class="hero done">${img('td_4')}<b class="ht">${t('今天的藥都吃完了')}</b><p>✓ ${t('做得很好')}</p></section>`;
       else if (hero.taken) {
         const at = hero.items.map(x => x.taken_at).filter(Boolean).sort().pop();
-        heroHtml = `<section class="hero done">${img(SLOT_ICON[hero.slot])}<b class="ht">${esc(tSlot('{slot}的藥吃好了', hero.name))}</b><p>✓ ${t('{time} 已記錄', {time: esc(at || '')})}</p>
+        heroHtml = `<section class="hero done">${img(SLOT_ICON[hero.slot])}<b class="ht">${t('{slot}的藥吃好了', {slot: esc(hero.name)})}</b><p>✓ ${t('{time} 已記錄', {time: esc(at || '')})}</p>
           ${undo ? `<button class="undo big" id="undo">${t('按錯了，還沒吃')}</button>` : ''}</section>`;
       } else {
         const late = hero.time && nowMin() > mins(hero.time) + 30;
         const soon = !hero.time || nowMin() >= mins(hero.time) - 60;
         const lead = late ? t('還沒吃') : soon ? t('現在要吃') : t('下一次吃');
-        heroHtml = `<section class="hero todo"><div class="hh">${img(SLOT_ICON[hero.slot])}<div><small>${lead}</small><b class="ht">${esc(tSlot('{slot}的藥', hero.name))}</b>${hero.time ? `<span class="htime">${esc(hero.time)}${late ? `・${t('已經過了時間')}` : ''}</span>` : ''}</div></div>
+        heroHtml = `<section class="hero todo"><div class="hh">${img(SLOT_ICON[hero.slot])}<div><small>${lead}</small><b class="ht">${t('{slot}的藥', {slot: esc(hero.name)})}</b>${hero.time ? `<span class="htime">${esc(hero.time)}${late ? `・${t('已經過了時間')}` : ''}</span>` : ''}</div></div>
           ${drugs(hero)}<button class="eat" data-take="${esc(hero.slot)}">✓ ${t('我吃了')}</button></section>`;
       }
       const rest = data.slots.filter(s => s !== hero).map(s => {
@@ -205,7 +153,7 @@
         const st = !s.items.length ? `<em class="n0">${t('沒有藥')}</em>` : s.taken ? `<em class="ok1">✓ ${t('已吃 {time}', {time: esc(at || '')})}${s.items.some(x => x.by_caregiver) ? `<small>${t('看護登記')}</small>` : s.items.some(x => x.by_family) ? `<small>${t('家屬登記')}</small>` : ''}</em>` : `<em class="w">${t('{time} 還沒吃', {time: esc(s.time || '')})}</em>`;
         const open = openSlot === s.slot && s.items.length;
         return `<li class="${!s.items.length ? 'off' : ''}"><button class="row" data-open="${esc(s.slot)}" ${s.items.length ? '' : 'disabled'} aria-expanded="${!!open}">${img(SLOT_ICON[s.slot])}<b>${esc(t(s.name))}</b>${st}</button>
-          ${open ? `<div class="more">${drugs(s)}${s.taken ? unsetBox(s) : `<button class="go" data-take="${esc(s.slot)}">${esc(tSlot('{slot}的藥我吃了', s.name))}</button>`}</div>` : ''}</li>`;
+          ${open ? `<div class="more">${drugs(s)}${s.taken ? unsetBox(s) : `<button class="go" data-take="${esc(s.slot)}">${t('{slot}的藥我吃了', {slot: esc(s.name)})}</button>`}</div>` : ''}</li>`;
       }).join('');
       layout('today', `${data.patient_name}・${data.date}`, [], `${heroHtml}<section class="others"><h3>${t('今天其他時間')}</h3><ul>${rest}</ul></section>`);
       $$('[data-take]').forEach(b => b.onclick = () => take(b, b.dataset.take));
@@ -259,14 +207,14 @@
   function pageMine() {
     const nav = [{t: '我的藥・問藥', ic: 'mymed_0'}, {t: '用藥管理', ic: 'mymed_4'}];
     let meds = null, rem = null, today = null, stopId = null, reason = null, offConfirm = false, showStop = false;
-    const md = s => { const [, m, d] = s.split('-'); return zh() ? `${+m}/${+d}` : new Date(2000, m - 1, +d).toLocaleDateString(lang, {day: 'numeric', month: 'short'}); };
+    const md = s => { const [, m, d] = s.split('-'); return `${+m}/${+d}`; };
     const card = d => {
       const low = d.days_left != null && d.days_left <= 7;
       const until = d.expected_end ? (d.days_left < 0 ? t('應該已經吃完了') : t(low ? '大約 {date} 吃完，記得回診拿藥' : '大約 {date} 吃完', {date: md(d.expected_end)})) : t('還不知道什麼時候吃完');
       return `<div class="drugc"><div class="dtop"><b>${esc(d.name)}</b>${low ? `<span class="lowt">${t('快吃完了')}</span>` : ''}${d.upcoming ? `<span class="lowt">${t('尚未開始')}</span>` : ''}</div>
         ${d.generic || d.dosage ? `<small class="en">${esc(d.generic)}${d.generic && d.dosage ? '・' : ''}${esc(d.dosage)}</small>` : ''}
-        <div class="kv">${d.indication ? `<span>${t('治什麼')}</span><b>${esc(d.indication)} <small>${t('（仿單）')}</small></b>` : ''}<span>${t('怎麼吃')}</span><b>${d.instructions ? esc(d.instructions) + (zh() ? '' : ` <small>${t('（藥袋上的中文原文，看不懂請問家屬或藥師）')}</small>`) : t('請看藥袋')}</b></div>
-        <div class="left ${low ? 'low' : ''}"><div class="lt2"><span>${t('還剩')}</span><b class="${low ? 'low' : ''}">${d.remaining != null ? `${esc(d.remaining)} ${esc(tUnit(d.unit))}` : t('不知道')}</b>${d.total != null ? `<small>${t('／共 {total}', {total: `${esc(d.total)} ${esc(zh() ? d.unit : t(d.unit))}`})}</small>` : ''}</div>
+        <div class="kv">${d.indication ? `<span>${t('治什麼')}</span><b>${esc(d.indication)} <small>${t('（仿單）')}</small></b>` : ''}<span>${t('怎麼吃')}</span><b>${d.instructions ? esc(d.instructions) : t('請看藥袋')}</b></div>
+        <div class="left ${low ? 'low' : ''}"><div class="lt2"><span>${t('還剩')}</span><b class="${low ? 'low' : ''}">${d.remaining != null ? `${esc(d.remaining)} ${esc(d.unit)}` : t('不知道')}</b>${d.total != null ? `<small>${t('／共 {total}', {total: `${esc(d.total)} ${esc(d.unit)}`})}</small>` : ''}</div>
           ${d.percent != null ? `<div class="meter"><div style="width:${d.percent}%"></div></div>` : ''}<small>${until}</small></div>
         ${d.dispense_date ? `<small class="meta">${t('開藥日期 {date}', {date: esc(d.dispense_date)})}</small>` : ''}
         ${d.upcoming ? '' : `<button class="go sm askbtn" data-ask="${esc(d.id)}"><i class="ti ti-message-question" aria-hidden="true"></i>${t('問這顆藥')}</button>`}</div>`;
@@ -275,10 +223,10 @@
       const h = (ic, title) => `<div class="h2">${img(ic)}<b>${t(title)}</b></div>`;
       const times = today ? today.slots.filter(s => s.items.length).map(s => `<div class="sr"><b>${esc(t(s.name))}</b><span>${esc(s.time || '')}</span>${s.taken ? `<em class="y">${t('已服')}</em>` : `<em class="n">${t('尚未回報')}</em>`}</div>`).join('') : '';
       let remind;
-      if (!rem || !rem.available) remind = `<div class="hint">${esc(tMsg(rem ? rem.message : '暫時無法讀取提醒設定'))}</div>`;
+      if (!rem || !rem.available) remind = `<div class="hint">${esc(rem ? rem.message : '暫時無法讀取提醒設定')}</div>`;
       else if (!rem.enabled) remind = `<div class="hint">${t('你目前不會收到服藥提醒。')}</div><button class="go sm" id="remOn">${t('開啟我的提醒')}</button>`;
       else if (offConfirm) remind = `<div class="warn">${t('關閉後只停止你自己的提醒。未回報滿 30 分鐘，家屬和看護仍會收到通知。')}<div class="two"><button class="sec" id="offNo">${t('取消')}</button><button class="go red sm" id="offYes">${t('確認關閉')}</button></div></div>`;
-      else remind = `<div class="hint">${t('滿 30 分鐘未回報會提醒你。')}${rem.worker ? '<br>' + esc(tMsg(rem.worker)) : ''}</div><button class="sec" id="remOff">${t('關閉我的提醒')}</button>`;
+      else remind = `<div class="hint">${t('滿 30 分鐘未回報會提醒你。')}${rem.worker ? '<br>' + esc(rem.worker) : ''}</div><button class="sec" id="remOff">${t('關閉我的提醒')}</button>`;
       const current = meds.current.filter(d => !d.upcoming);
       const stop = current.map(d => stopId === d.id
         ? `<div class="warn"><b>${t('{name}：為什麼要停用？', {name: esc(d.name)})}</b><div class="chips">${REASONS.map(r => `<button data-reason="${esc(r)}" aria-pressed="${reason === r}">${t(r)}</button>`).join('')}</div>
@@ -291,7 +239,7 @@
         : `<button class="sec" id="stopFold">${t('要停用某一顆藥')} ▾</button>`;
       // 家屬和看護一律通知，長者端只顯示、不能改。
       const notified = rem && rem.available && rem.notified && rem.notified.length
-        ? `<div class="hint">${t('未回報 30 分鐘會通知：')}<b>${rem.notified.map(esc).join(zh() ? '、' : ', ')}</b></div>` : '';
+        ? `<div class="hint">${t('未回報 30 分鐘會通知：')}<b>${rem.notified.map(esc).join('、')}</b></div>` : '';
       return h('mm_0', '服藥時間') + (times || `<div class="hint">${t('今天沒有服藥排程。')}</div>`) + `<div class="note">${t('未回報不代表漏服。')}</div>` +
         '<hr>' + h(rem && rem.enabled ? 'mm_1' : 'mm_2', rem && rem.enabled ? '我的服藥提醒：開啟中' : '我的服藥提醒：已關閉') + remind +
         notified + '<hr>' + h('mm_3', '停用藥物') + stopBox;
@@ -300,7 +248,7 @@
       const on = meds.current;
       const list = on.map(card).join('') || `<div class="empty">${t('目前沒有使用中的藥物')}</div>`;
       const off = meds.stopped.length ? `<div class="h2" style="margin-top:4px"><b style="color:#777">${t('已經不吃的藥')}</b></div>` +
-        meds.stopped.map(d => `<div class="offrow"><b>${esc(d.name)}</b>${d.dispense_date ? `・${zh() ? `${esc(d.dispense_date)} 開藥` : t('開藥日期 {date}', {date: esc(d.dispense_date)})}` : ''}</div>`).join('') : '';
+        meds.stopped.map(d => `<div class="offrow"><b>${esc(d.name)}</b>${d.dispense_date ? `・${esc(d.dispense_date)} 開藥` : ''}</div>`).join('') : '';
       const lowN = on.filter(d => d.days_left != null && d.days_left <= 7).length;
       layout('mine', meds.patient_name, nav,
         section(0, nav[0], list + off, [t('使用中 {n} 種', {n: on.length}), lowN ? t('{n} 種快吃完了', {n: lowN}) : '', t('按「問這顆藥」直接問')].filter(Boolean).join('・')) +
@@ -420,11 +368,10 @@
   const parseDT = v => { const [d, t] = v.split('T'); const [y, m, dd] = d.split('-').map(Number); const [h, mi] = t.split(':').map(Number); return {y, m, d: dd, h, mi, vy: y, vm: m, tab: 'd'}; };
   const dtVal = p => `${p.y}-${pad(p.m)}-${pad(p.d)}T${pad(p.h)}:${pad(p.mi)}`;
   const dayStr = p => `${p.y}-${pad(p.m)}-${pad(p.d)}`;
-  const wdName = n => (zh() ? WD[n] : new Date(2023, 0, 1 + n).toLocaleDateString(lang, {weekday: 'short'})); // 2023-01-01 是星期日
-  const fmtTime = p => (zh() ? `${p.h < 12 ? '上午' : '下午'} ${p.h % 12 || 12}:${pad(p.mi)}` : lang === 'en' ? `${p.h % 12 || 12}:${pad(p.mi)} ${p.h < 12 ? 'AM' : 'PM'}` : `${pad(p.h)}:${pad(p.mi)}`);
+  const fmtTime = p => `${p.h < 12 ? '上午' : '下午'} ${p.h % 12 || 12}:${pad(p.mi)}`;
   const fmtDT = v => {
     const p = parseDT(v), x = new Date(p.y, p.m - 1, p.d);
-    return zh() ? `${p.m}月${p.d}日（${WD[x.getDay()]}）${fmtTime(p)}` : `${x.toLocaleDateString(lang, {weekday: 'short', day: 'numeric', month: 'short'})}, ${fmtTime(p)}`;
+    return `${p.m}月${p.d}日（${WD[x.getDay()]}）${fmtTime(p)}`;
   };
   function sheet(html, bind) {
     const o = document.createElement('div'); o.className = 'dp';
@@ -438,8 +385,8 @@
     const grid = () => {
       const first = new Date(p.vy, p.vm - 1, 1).getDay(), n = new Date(p.vy, p.vm, 0).getDate();
       let c = '<span></span>'.repeat(first);
-      for (let d = 1; d <= n; d++) { const ds = `${p.vy}-${pad(p.vm)}-${pad(d)}`; c += `<button data-day="${ds}" class="${ds === minDay ? 'td' : ''} ${ds === dayStr(p) ? 'sel' : ''}" ${ds < minDay ? 'disabled' : ''} aria-label="${zh() ? `${p.vm}月${d}日` : ds}">${d}</button>`; }
-      return `<div class="mh"><button data-mv="-1" aria-label="${t('上個月')}">‹</button><b>${zh() ? `${p.vy}年${p.vm}月` : new Date(p.vy, p.vm - 1, 1).toLocaleDateString(lang, {month: 'long', year: 'numeric'})}</b><button data-mv="1" aria-label="${t('下個月')}">›</button></div><div class="wk">${[...WD].map((_, n) => `<span>${wdName(n)}</span>`).join('')}</div><div class="mg">${c}</div>`;
+      for (let d = 1; d <= n; d++) { const ds = `${p.vy}-${pad(p.vm)}-${pad(d)}`; c += `<button data-day="${ds}" class="${ds === minDay ? 'td' : ''} ${ds === dayStr(p) ? 'sel' : ''}" ${ds < minDay ? 'disabled' : ''} aria-label="${p.vm}月${d}日">${d}</button>`; }
+      return `<div class="mh"><button data-mv="-1" aria-label="${t('上個月')}">‹</button><b>${p.vy}年${p.vm}月</b><button data-mv="1" aria-label="${t('下個月')}">›</button></div><div class="wk">${[...WD].map(x => `<span>${x}</span>`).join('')}</div><div class="mg">${c}</div>`;
     };
     sheet(() => `<div class="dph"><b>${t('選擇日期和時間')}</b><button data-x aria-label="${t('關閉')}">✕</button></div>
       <div class="tabs"><button data-tab="d" class="${p.tab === 'd' ? 'on' : ''}">${t('① 選日子')}</button><button data-tab="t" class="${p.tab === 't' ? 'on' : ''}">${t('② 選時間')}</button></div>
@@ -514,7 +461,7 @@
       const fu = ev.filter(e => e.follow_up && e.days_left >= 0);
       const cards = ev.map(e => {
         const x = new Date(e.starts_at.slice(0, 10) + 'T00:00');
-        return `<div class="evc"><div class="dt"><small>${zh() ? `${x.getMonth() + 1}月` : x.toLocaleDateString(lang, {month: 'short'})}</small><b>${x.getDate()}</b><small>${zh() ? '週' : ''}${wdName(x.getDay())}</small></div>
+        return `<div class="evc"><div class="dt"><small>${x.getMonth() + 1}月</small><b>${x.getDate()}</b><small>週${WD[x.getDay()]}</small></div>
           <div class="evi"><b>${esc(t(e.title))}</b><small>${fmtTime(parseDT(e.starts_at))}・${t(e.follow_up ? '原訂回診' : '自行新增')}</small>${e.location ? `<small>${esc(e.location)}</small>` : ''}</div>
           ${data.locked ? '' : `<button class="sec auto" data-edit="${esc(e.id)}">${t('修改')}</button>`}</div>`;
       }).join('');
