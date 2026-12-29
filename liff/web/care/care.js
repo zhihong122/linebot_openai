@@ -185,7 +185,7 @@
   function draw() {
     document.documentElement.lang = LOCALE[lang];
     const [title, icon] = isFamily() ? family.PAGE[page] : [t(PAGES[page][0]), PAGES[page][1]], p = patient();
-    document.documentElement.classList.toggle('fam', isFamily());
+    document.documentElement.classList.toggle('is-family', isFamily());
     document.title = title;
     const n = me.patients.indexOf(p), tone = color(Math.max(0, n));
     const who = p && page !== 'patients' ? `<div class="who" style="background:${tone}"><i style="color:${tone}">${n + 1}</i><b>${esc(p.name)}</b>${me.patients.length > 1 ? `<button data-a="go" data-v="patients">${svg(18, I.swap)}${t('ch')}</button>` : ''}</div>` : '';
