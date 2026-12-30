@@ -1,4 +1,4 @@
-"""發佈看護新選單（主選單開 LIFF、SOS 修正點擊區），並重新綁定現有看護。
+"""發佈看護新選單（六格都開 LIFF，包含 SOS），並重新綁定現有看護。
 
 預設只顯示計畫，不改任何東西：
     python -m Richmenu.publish_caregiver_liff

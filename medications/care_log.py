@@ -25,6 +25,12 @@ ACTIONS = {
     "stock_fix": "修正剩餘藥量",
     "elder_add": "加入長者",
     "elder_remove": "移除長者",
+    "elder_rename": "修改長者姓名",
+    "bag_name_confirm": "確認藥袋姓名",
+    "invite_send": "送出邀請",
+    "invite_cancel": "取消邀請",
+    "followup_on": "開啟回診提醒",
+    "followup_off": "關閉回診提醒",
     "caregiver_add": "指派看護",
     "caregiver_remove": "解除看護",
     "member_add": "加入家屬",
@@ -36,7 +42,8 @@ ACTIONS = {
 TELL = {"dose_refused", "medication_stop", "report", "sos"}
 # 家屬頁「重要紀錄」分頁：不一定有私訊，但家屬應該看得到。
 IMPORTANT = TELL | {"dose_late", "dose_unset", "calendar_move", "calendar_delete",
-                    "caregiver_add", "caregiver_remove", "member_add", "member_remove", "contact_edit"}
+                    "caregiver_add", "caregiver_remove", "member_add", "member_remove", "contact_edit",
+                    "bag_name_confirm", "elder_rename"}
 
 DDL = """
 CREATE TABLE IF NOT EXISTS care_change_log (

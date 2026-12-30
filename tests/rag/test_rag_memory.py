@@ -36,18 +36,48 @@ class SelectiveMemoryTests(unittest.TestCase):
         off_topic = dict(SOURCED, memory={"kind": "discard"})
         self.assertEqual(entries, rag_memory.remember(entries, "誰贏得比賽", off_topic))
 
-    def test_unresolved_survives_recent_ordinary_turns(self):
-        entries = rag_memory.remember([], "還缺什麼資訊", {"unresolved": True})
-        for index in range(20):
-            entries = rag_memory.remember(entries, f"一般問題 {index}", SOURCED)
-        self.assertEqual(entries[0]["topic"], "open")
-        selected, _, _ = rag_memory.select(entries, "請再說一次", budget=110)
-        self.assertIn("還缺什麼資訊", selected)
+    def test_only_the_last_ten_turns_of_all_drugs_are_kept(self):
+        entries = []
+        for index in range(6):
+            entries = rag_memory.remember(entries, f"甲藥問題 {index}", SOURCED, drug_ids=[1], drug="甲藥")
+        for index in range(5):
+            entries = rag_memory.remember(entries, f"乙藥問題 {index}", SOURCED, drug_ids=[2], drug="乙藥")
+        self.assertEqual(len(entries), 10)
+        self.assertEqual(entries[0]["question"], "甲藥問題 1")
 
-    def test_budget_is_conservative_with_required_overflow(self):
+    def test_important_information_outlives_the_last_ten(self):
+        entries = rag_memory.remember([], "我對盤尼西林過敏", SOURCED, drug_ids=[1], drug="甲藥")
+        entries = rag_memory.remember(entries, "我每晚服半顆", SOURCED, drug_ids=[1], drug="甲藥")
+        for index in range(20):
+            entries = rag_memory.remember(entries, f"乙藥問題 {index}", SOURCED, drug_ids=[2], drug="乙藥")
+        self.assertEqual(len(entries), 12)
+        context, _, _ = rag_memory.select(entries, "可以吃嗎", drug_ids=[2])
+        self.assertIn("盤尼西林過敏", context)
+        self.assertNotIn("半顆", context)  # 甲藥的劑量不會帶到乙藥
+        context, _, _ = rag_memory.select(entries, "可以吃嗎", drug_ids=[1])
+        self.assertIn("半顆", context)
+
+    def test_other_drugs_are_labelled_and_not_used_for_retrieval(self):
+        entries = rag_memory.remember([], "會頭暈嗎", SOURCED, drug_ids=[1], drug="甲藥")
+        entries = rag_memory.remember(entries, "會想睡嗎", SOURCED, drug_ids=[2], drug="乙藥")
+        context, _, _ = rag_memory.select(entries, "那一點點呢", drug_ids=[2])
+        self.assertIn("詢問「甲藥」時的問題：會頭暈嗎", context)
+        topic = service.context_query(f"使用者本次問題：那一點點呢\n{context}")
+        self.assertIn("會想睡嗎", topic)
+        self.assertNotIn("頭暈", topic)
+
+    def test_same_question_about_two_drugs_is_two_turns(self):
+        entries = rag_memory.remember([], "副作用？", SOURCED, drug_ids=[1])
+        self.assertEqual(len(rag_memory.remember(entries, "副作用？", SOURCED, drug_ids=[2])), 2)
+
+    def test_overflow_drops_old_turns_but_never_allergies(self):
         entries = rag_memory.remember([], "我過敏" + "原" * 3000, SOURCED)
-        self.assertEqual(rag_memory.select(entries, "那怎麼辦"), (None, 0, 0))
-        self.assertEqual(len(entries[0]["question"]), 3003)
+        self.assertLess(len(entries[0]["question"]), 1100)
+        for index in range(9):
+            entries = rag_memory.remember(entries, f"第{index}個問題" + "長" * 40, SOURCED)
+        context, count, _ = rag_memory.select(entries, "那怎麼辦", budget=600)
+        self.assertIn("我過敏", context)
+        self.assertLess(count, 10)
 
     def test_model_format_fallback_drops_internal_metadata(self):
         self.assertEqual(service._memory_model_output("回答 [1]\n記憶JSON：{oops"), ("回答 [1]", {}))
@@ -91,10 +121,10 @@ class MemoryWebhookIntegrationTests(unittest.TestCase):
         access = Mock(side_effect=[{"patient_id": "a"}, {"patient_id": "b"}, None])
         scope = load_function("_private_rag_scope", dict(
             get_app_user_by_line_id=lambda _: {"role": "caregiver"},
-            get_selected_caregiver_patient=access,
+            get_selected_caregiver_patient=access, rag_memory=rag_memory,
         ))
-        self.assertEqual(scope("test-user"), ("test-user", "caregiver", "a"))
-        self.assertEqual(scope("test-user"), ("test-user", "caregiver", "b"))
+        self.assertEqual(scope("test-user"), ("qa", "test-user", "a"))
+        self.assertEqual(scope("test-user"), ("qa", "test-user", "b"))
         self.assertIsNone(scope("test-user"))
 
     def test_no_unscoped_answer_when_followup_database_fails(self):
@@ -112,7 +142,7 @@ class MemoryWebhookIntegrationTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("RAG_MEMORY_TEST_DSN"), "requires isolated test PostgreSQL")
 class MemoryPostgresTests(unittest.TestCase):
-    def test_migration_lock_post_restart_scope_and_expiration(self):
+    def test_migration_lock_scope_and_no_expiration(self):
         import psycopg2
 
         dsn = os.environ["RAG_MEMORY_TEST_DSN"]
@@ -128,8 +158,8 @@ class MemoryPostgresTests(unittest.TestCase):
             for _ in range(2):
                 with closing(db()) as connection, connection, connection.cursor() as cursor:
                     rag_memory.migrate(cursor)
-            patient_a = '["test-user","caregiver","patient-a"]'
-            patient_b = '["test-user","caregiver","patient-b"]'
+            patient_a = '["qa", "test-user", "patient-a"]'
+            patient_b = '["qa", "test-user", "patient-b"]'
             entries = rag_memory.remember([], "合成資料：沒有過敏", SOURCED)
             with rag_memory.session(db, patient_a) as session:
                 session.save([41, 42], entries)
@@ -141,13 +171,21 @@ class MemoryPostgresTests(unittest.TestCase):
             with rag_memory.session(db, patient_a) as restarted:
                 self.assertEqual(restarted.load(), ([41, 42], entries))
             with closing(db()) as connection, connection, connection.cursor() as cursor:
-                cursor.execute("UPDATE rag_memory_sessions SET expires_at = clock_timestamp()")
-            with rag_memory.session(db, patient_a) as expired:
-                self.assertEqual(expired.load(), ([], []))
-            rag_memory.purge(db)
+                cursor.execute("UPDATE rag_memory_sessions SET last_activity_at = clock_timestamp() - interval '9 days'")
+                # 舊版留下的短期記憶在部署時清掉，新版的不受影響。
+                cursor.execute("INSERT INTO rag_memory_sessions (scope,drug_ids,entries,last_activity_at,expires_at) "
+                               "VALUES ('[\"u\",\"selected\"]','{1}','[]',now(),now())")
+                rag_memory.migrate(cursor)
+            with rag_memory.session(db, patient_a) as later:
+                self.assertEqual(later.load(), ([41, 42], entries))
+            with rag_memory.session(db, patient_b) as session:
+                session.save([1], entries)
             with closing(db()) as connection, connection, connection.cursor() as cursor:
                 cursor.execute("SELECT count(*) FROM rag_memory_sessions")
-                self.assertEqual(cursor.fetchone()[0], 0)
+                self.assertEqual(cursor.fetchone()[0], 2)
+                self.assertEqual(rag_memory.forget(cursor, patient="patient-a", keep_user="test-user"), 0)
+                self.assertEqual(rag_memory.forget(cursor, user="test-user", patient="patient-a"), 1)
+                self.assertEqual(rag_memory.forget(cursor, user="test-user"), 1)
         finally:
             with closing(db()) as connection, connection, connection.cursor() as cursor:
                 cursor.execute(f"DROP SCHEMA {schema} CASCADE")

@@ -1,6 +1,6 @@
 -- 端對端測試用的最小業務資料表與合成資料。只在 test_care_db.py 建立的可丟棄資料庫使用。
-CREATE TABLE roles(id int primary key, code text, name_zh_tw text);
-CREATE TABLE languages(id int primary key, code text);
+CREATE TABLE roles(id int primary key, code text, name_zh_tw text, is_active boolean default true);
+CREATE TABLE languages(id int primary key, code text, is_active boolean default true);
 CREATE TABLE app_users(id uuid primary key default gen_random_uuid(), line_user_id text unique, display_name text,
   role_id int references roles, language_id int, is_active boolean default true, current_rich_menu_id text,
   picture_url text, created_at timestamptz default now(), updated_at timestamptz default now(), last_seen_at timestamptz);

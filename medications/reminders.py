@@ -12,7 +12,7 @@ from contextlib import closing
 
 import requests
 
-from medications import care_log
+from medications import care_log, followups
 
 TZ = timezone(timedelta(hours=8))
 COMMANDS = {"服藥時間", "通知對象", "開啟服藥提醒", "關閉服藥提醒", "服藥提醒狀態", "開啟未回報通知", "關閉未回報通知"}
@@ -519,8 +519,11 @@ def main():
         raise RuntimeError("Missing CHANNEL_ACCESS_TOKEN")
     with closing(psycopg2.connect(os.environ["DATABASE_URL"], connect_timeout=10)) as db:
         result = run(db, low=quota_low)
-    print(result)
-    return int(bool(result["failed"]))
+        print(result)
+        # 回診提醒失敗不影響已經送出的服藥提醒，反過來也一樣。
+        visits = followups.run(db, push, lambda: datetime.now(TZ), low=quota_low)
+        print("Follow-up reminders:", visits)
+    return int(bool(result["failed"] or visits["failed"]))
 
 
 if __name__ == "__main__":

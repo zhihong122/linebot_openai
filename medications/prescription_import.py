@@ -84,17 +84,20 @@ def printed_quantity(value):
     return Decimal(match[1]), unit
 
 
-def import_prescription(cursor, scan_id, facts, today):
-    """Caller owns the transaction and has locked the scan row."""
+def import_prescription(cursor, scan_id, facts, today, *, name_confirmed=False):
+    """Caller owns the transaction and has locked the scan row.
+
+    name_confirmed：上傳者看過藥袋，確認是這位長者的，姓名讀錯或讀不到都照常匯入。
+    """
     if not isinstance(facts, dict):
         return {"status": "missing_prescription"}
     name = normalized_name(facts.get("patient_name"))
     issued = prescription_date(facts.get("prescribed_on"))
-    if not name or not issued:
+    if (not name and not name_confirmed) or not issued:
         return {
             "status": "missing_identity",
             "missing_fields": [
-                label for value, label in ((name, "病患姓名"), (issued, "調劑／開藥日期"))
+                label for value, label in ((name or name_confirmed, "病患姓名"), (issued, "調劑／開藥日期"))
                 if not value
             ],
         }
@@ -109,7 +112,7 @@ def import_prescription(cursor, scan_id, facts, today):
         (scan_id,),
     )
     patient = cursor.fetchone()
-    if not patient or normalized_name(patient[1]) != name:
+    if not patient or (normalized_name(patient[1]) != name and not name_confirmed):
         return {"status": "name_mismatch"}
     patient_id = patient[0]
 

@@ -23,7 +23,7 @@ from .elder_api import (
 from .family_api import recent_reports, register_family
 
 PAGES = {"today", "history", "medicines", "photo", "report", "calendar", "patients", "family",
-         "summary", "settings"}
+         "summary", "settings", "sos"}
 LANGS = ("en", "zh", "id", "vi")
 ISSUES = ("refuse_service", "body_discomfort", "vomiting", "missing_medication")
 GIVE_BEFORE = timedelta(minutes=60)
@@ -150,7 +150,7 @@ def care_history(svc, patient, days=7):
     return result
 
 
-def care_calendar(svc, patient):
+def care_calendar(svc, actor, patient):
     data = calendar_payload(svc, patient)
     changed = with_cursor(svc, lambda cur: care_log.last_event_changes(cur, patient["patient_id"]), {})
     for event in data["events"]:
@@ -160,6 +160,8 @@ def care_calendar(svc, patient):
             "at": last["at"].astimezone(svc.tz).strftime("%m/%d %H:%M"),
         } if last else None
     data["elder_calendar"] = not svc.calendar_locked(patient["patient_id"])
+    if actor["role"] == "family":
+        data["followup"] = svc.followup(patient["patient_id"], actor["id"])["is_enabled"]
     return data
 
 
@@ -375,12 +377,35 @@ def register_care(app, svc):
             if not current or current["state"] == "given":
                 raise ApiError("這個時段已經登記服藥")
         result = svc.report(patient, actor["id"], issues or ["other"], text, slot)
-        contacts = [{"name": item["name"], "phone": svc.phone(item.get("phone"))}
-                    for item in svc.contacts(patient["patient_id"])]
-        return {"at": result["at"].strftime("%H:%M"), "sent": result["sent"],
-                "contacts": [item for item in contacts if item["phone"]][:2]}
+        return {"at": result["at"].strftime("%H:%M")}
 
     route("report", "report", report, ("POST",))
+
+    # ---------- SOS ----------
+
+    @api("caregiver", "family", "elderly")
+    def sos(actor, patient, body):
+        """GET：可以通知的人。POST：通知全部或其中一位。只能選這位長者的家庭成員與緊急聯絡人。
+
+        119 不經過這裡，按鈕寫在頁面裡，API 失敗時仍然可以撥打。
+        """
+        people = svc.sos_people(patient, actor["line"])
+        if request.method == "GET":
+            return {"people": [{key: item.get(key) for key in ("id", "name", "role", "relationship", "phone")}
+                               | {"line": bool(item["line"])} for item in people]}
+        if patient.get("simulated"):
+            raise ApiError("測試身份不發送緊急通知。", 403)
+        wanted = body.get("to")
+        target = next((item for item in people if item["id"] == wanted), None)
+        if wanted != "all" and not target:
+            raise ApiError("找不到這位聯絡人，請重新開啟頁面。", 404)
+        if target and not target["line"]:
+            raise ApiError("這位聯絡人沒有 LINE，請直接撥打電話。")
+        sent, failed = svc.send_sos(patient, {"id": actor["id"], "display_name": actor["name"]}, target,
+                                    exclude=actor["line"])
+        return {"sent": sent, "failed": failed}
+
+    route("sos", "sos", sos, ("GET", "POST"))
 
     # ---------- 行事曆 ----------
 
@@ -399,7 +424,7 @@ def register_care(app, svc):
             title = _text(body.get("title"), 40, "行程名稱")
             starts_at = not_past(_parse_local(body.get("starts_at"), svc.tz))
             svc.create_event(patient["patient_id"], title, None, place(body) or None, starts_at, actor["id"])
-        return care_calendar(svc, patient)
+        return care_calendar(svc, actor, patient)
 
     route("calendar", "calendar", calendar, ("GET", "POST"))
 
@@ -410,7 +435,7 @@ def register_care(app, svc):
             raise ApiError("找不到這筆行程", 404)
         if request.method == "DELETE":
             svc.delete_event(item["id"], patient["patient_id"], actor=actor["id"])
-            return care_calendar(svc, patient)
+            return care_calendar(svc, actor, patient)
         changes = []
         if "title" in body:
             title = _text(body.get("title"), 40, "行程名稱")
@@ -426,7 +451,7 @@ def register_care(app, svc):
                 changes.append(("starts_at", not_past(starts_at)))
         for field, value in changes:
             svc.update_event(item["id"], patient["patient_id"], field, value, actor=actor["id"])
-        return care_calendar(svc, patient)
+        return care_calendar(svc, actor, patient)
 
     route("calendar/<event_id>", "event", event, ("PATCH", "DELETE"))
 

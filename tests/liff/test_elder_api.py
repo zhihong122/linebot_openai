@@ -54,12 +54,12 @@ class ElderApi(unittest.TestCase):
             stop_med=Mock(return_value="已將「脈優錠」標記為停用。"),
             save_discomfort=Mock(return_value=NOW),
             tell_discomfort=Mock(return_value=1),
-            discomfort_text=lambda summary, at, sent: f"已記錄不舒服狀況：{summary}",
+            discomfort_text=lambda summary, at: f"回報已送出：{summary}",
             list_events=lambda pid: list(self.events.values()),
             get_event=lambda pid, eid: self.events.get(eid),
             create_event=Mock(), update_event=Mock(), delete_event=Mock(),
             timeline_url=Mock(return_value="https://example.test/health/timeline/abc"),
-            timeline_hours=24,
+            timeline_hours=24, is_visit=lambda item: item["event_type"] == "follow_up",
             calendar_locked=Mock(return_value=False), reporters=lambda pid: {},
             save_upload=Mock(return_value="/tmp/liff_x.jpg"),
             reminders=Mock(return_value={"available": True, "enabled": True, "contacts": []}),
@@ -148,7 +148,7 @@ class ElderApi(unittest.TestCase):
         saved = [c.args[2:] for c in self.svc.save_discomfort.call_args_list]
         self.assertEqual(saved, [("頭暈", "頭暈"), ("睡不好", "睡不好"), ("其他問題", "胸悶")])
         self.assertEqual(data["receipt"]["text"], "我不舒服：頭暈、睡不好、胸悶")
-        self.assertEqual(data["sent"], 1)
+        self.assertNotIn("sent", data)  # 不向長者保證家屬已收到
         self.assertEqual([c.args[1] for c in self.svc.tell_discomfort.call_args_list], ["頭暈、睡不好、胸悶"])
 
     def test_calendar_rules(self):

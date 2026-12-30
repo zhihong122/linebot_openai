@@ -65,3 +65,21 @@ def emergency_contacts(cursor, patient_id):
 def has_group(cursor, family_id):
     cursor.execute("SELECT EXISTS(SELECT 1 FROM family_line_groups WHERE family_id=%s AND is_active=TRUE)", (family_id,))
     return cursor.fetchone()[0]
+
+
+def elder_names(cursor, elder_user_ids):
+    """長者姓名（藥袋比對用）和是否需要家屬確認。
+
+    以前的姓名是用 LINE 暱稱建立的，沒有人改過或確認過時，提醒家屬填藥袋上的姓名。
+    """
+    cursor.execute(
+        """
+        SELECT p.linked_user_id::text, COALESCE(NULLIF(p.full_name,''),NULLIF(u.display_name,''),'長者'),
+               p.full_name IS NOT DISTINCT FROM u.display_name AND NOT EXISTS (
+                   SELECT 1 FROM care_change_log c WHERE c.patient_id=p.id::text AND c.action='elder_rename')
+        FROM patients p JOIN app_users u ON u.id=p.linked_user_id
+        WHERE p.is_active=TRUE AND p.linked_user_id::text=ANY(%s)
+        """,
+        ([str(item) for item in elder_user_ids],),
+    )
+    return {row[0]: {"name": row[1], "check": bool(row[2])} for row in cursor.fetchall()}

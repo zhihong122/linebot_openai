@@ -98,7 +98,9 @@ NO_EVIDENCE = {
 
 
 def current_question(question):
-    return question.split('使用者本次問題：', 1)[-1].split('\n前次問題：', 1)[0].strip()
+    # 後面接的是記憶，每一種紀錄的開頭都要切掉，才不會把舊問題當成本輪問題。
+    current = question.split('使用者本次問題：', 1)[-1]
+    return re.split(r'\n(?:前次問題：|前次回答摘要（|使用者原話（|詢問[^\n]{1,200}?時的)', current, maxsplit=1)[0].strip()
 
 
 def leaflet_content(row):
@@ -159,8 +161,9 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
             from .ordered_identity import find_identity
             identity = find_identity(cur, observed)
         else:
-            from medications.medication_identity import license_key, present
+            from medications.medication_identity import license_digits, license_key, present
             license_no = license_key(observed.get('license_number')) if present(observed.get('license_number')) else None
+            license_like = license_digits(license_no)
             pattern = None if license_no else recall_pattern(observed)
             patterns = [name_pattern(observed.get(field)) for field in ('trade_name', 'name_zh')]
             patterns = [pattern for pattern in patterns if pattern]
@@ -173,10 +176,11 @@ def search_medication_sources(observed, top_k=15, *, metrics=None, precomputed=F
                 ) AS name_hit
                 FROM rag_drugs WHERE is_active
                   AND (%s::text IS NULL OR normalize(ingredient, NFKC) ILIKE %s ESCAPE '!')
-                  AND (%s::text IS NULL OR lower(regexp_replace(normalize(coalesce(license_number,''), NFKC),
-                                                         '[[:space:]]', '', 'g')) = %s)
+                  -- 一格可能寫多個字號，這裡只用號碼縮小範圍，是否相符由 license_match 判斷。
+                  AND (%s::text IS NULL OR regexp_replace(normalize(coalesce(license_number,''), NFKC),
+                                                          '[[:space:]]', '', 'g') LIKE %s)
                 ORDER BY id
-            """, (patterns, pattern, pattern, license_no, license_no))
+            """, (patterns, pattern, pattern, license_like, license_like))
             keys = ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en', 'ingredient', 'name_hit')
             candidates = [dict(zip(keys, row)) for row in cur.fetchall()]
             if pattern or license_no:
@@ -287,11 +291,36 @@ def relevance(query, texts):
     return [sum(weight[b] for b in wanted & doc) / norm for doc in docs]
 
 
+# 看護用外語提問時，仿單是中文，挑段落和核對時要有中文關鍵字。只影響挑選，不影響回答的判斷。
+FOREIGN_TOPICS = (
+    ('酒', r'alcohol|beer|wine|liquor|alkohol|\bbir\b|minuman keras|rượu|\bbia\b|เหล้า|เบียร์|แอลกอฮอล์|\balak\b'),
+    ('副作用 不良反應', r'side[ -]effect|efek samping|tác dụng phụ|tac dung phu|ผลข้างเคียง|epekto'),
+    ('藥物交互作用 併用', r'interact|other (?:medicine|drug|pill)|together|obat lain|bersama|thuốc khác|cùng|ยาอื่น|ร่วมกับ|ibang gamot|sabay'),
+    ('用法用量 劑量', r'\bdos(?:e|age)|how (?:many|much|often)|dosis|berapa|liều|bao nhiêu|mấy|ขนาด|กี่|ilan|gaano'),
+    ('適應症 治療', r'what .*\bfor\b|used for|untuk apa|trị|để làm gì|รักษา|para saan'),
+    ('食物 飯前 飯後 空腹', r'food|meal|eat|empty stomach|makan|perut kosong|ăn|bụng đói|อาหาร|ท้องว่าง|pagkain|kumain'),
+    ('懷孕 哺乳', r'pregnan|breast|hamil|menyusui|mang thai|cho con bú|ตั้งครรภ์|ให้นม|buntis'),
+    ('腎功能 肝功能', r'kidney|liver|ginjal|\bhati\b|\bliver\b|thận|gan\b|ไต|ตับ|bato\b|atay'),
+    ('頭暈 嗜睡 跌倒', r'dizz|sleepy|drows|pusing|mengantuk|chóng mặt|buồn ngủ|เวียนหัว|ง่วง|hilo|antok'),
+    ('過敏', r'allerg|alergi|dị ứng|แพ้|alerhiya'),
+    ('漏服 忘記服用', r'miss(?:ed)?\b|forg[eo]t|lupa|quên|ลืม|nakalimutan'),
+    ('磨粉 剝半 咬碎', r'crush|split|chew|half|gerus|dibelah|kunyah|nghiền|bẻ|nhai|บด|หัก|เคี้ยว|durog|hatiin'),
+)
+
+
+def with_chinese_topics(question):
+    """外語問題後面補上中文關鍵字；中文問題原樣回傳。"""
+    if re.search(r'[\u4e00-\u9fff]', question):
+        return question
+    words = [chinese for chinese, pattern in FOREIGN_TOPICS if re.search(pattern, question, re.I)]
+    return ' '.join([question, *words])
+
+
 def context_query(question):
     """This turn plus earlier user questions: the text a follow-up refers to."""
     current = current_question(question)
     earlier = re.findall(r'^(?:前次問題：|使用者原話（未驗證，依時間順序）：\s*)([^\n]*)', question, re.M)
-    return ' '.join([current, *earlier[-2:]])
+    return ' '.join(with_chinese_topics(part) for part in [current, *earlier[-2:]])
 
 
 def _drug_ids_by_name(cur, question):
@@ -521,6 +550,7 @@ PARTIAL_NOTE = ('本輪提供的是仿單中與問題最相關的段落，不是
 MEMORY_PROMPT = (
     '使用者自己提供的過敏、劑量、更正都未驗證，依時間順序處理，較新的明確更正'
     '取代舊陳述。不得反轉否定、劑量或條件。交互作用缺少明確證據時不得宣稱安全。'
+    '開頭寫「詢問某藥時」的紀錄屬於其他藥品，只用來看懂本輪問題與過敏史，不得把其他藥的劑量或內容套到本輪的藥。'
     '回答後另起一行，以「記憶JSON：」開頭，緊接一個單行 JSON 物件，包含 kind、summary、unresolved。不要用程式碼區塊或粗體。'
     'kind 使用 allergy、dose、correction、open、interaction、side_effect、other、discard 或 none。'
     '問候或無關對話使用 discard，勿回答無關問題。多種重要資訊並存時保留使用者原話。'
@@ -549,8 +579,6 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
         if required_id is not None and required_id not in resolved_ids:
             return dict(_timed_answer('請把目前選定的藥品列入查詢，或先更換選定藥品。', [], started),
                         unresolved=True)
-        if sorted(drug_ids) != resolved_ids:
-            memory = ""
     elif resolved_ids and memory is not None:
         # Never apply the previous drug filter to an explicitly named different drug.
         named = search_drugs(current, top_k=1, use_vectors=False)
@@ -597,7 +625,7 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
 
     # Deterministic, provable shortcut: alcohol asked explicitly and no chunk of the whole
     # leaflet (not just the evidence that fits the budget) mentions 酒.
-    if (len(leaflets) == 1 and '酒' in current
+    if (len(leaflets) == 1 and '酒' in with_chinese_topics(current)
             and not any('酒' in leaflet_content(row) for row in leaflets[0])):
         result = _timed_answer('這款藥的仿單未提及飲酒。\n\n仿單沒寫不代表沒有風險或可以放心，請向醫師或藥師確認。',
                                sources[:1], started)
@@ -609,6 +637,8 @@ def answer_drug_question(question, top_k=None, *, drug_id=None, drug_ids=(), mem
     if len(leaflets) > 1:
         system += '\n每款藥的證據分開說明，不要把一款藥的內容套到另一款。'
     model_question = question
+    if not re.search(r'[\u4e00-\u9fff]', current):
+        system += '\n本輪問題是外語。先讀懂問題，再用繁體中文回答，後續由程式翻譯。句子要短，一句只講一件事。'
     if memory is not None:
         system += '\n' + MEMORY_PROMPT
         model_question = f'本輪問題：{question}\n歷史脈絡（非證據）：\n{memory}'

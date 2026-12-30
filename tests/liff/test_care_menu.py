@@ -28,11 +28,11 @@ class Menu(unittest.TestCase):
             grid = sum(b["width"] * b["height"] for b in boxes if b["y"] > 0)
             self.assertEqual(grid, 2500 * (1686 - 254), key)
 
-    def test_no_dial_action_and_images_exist(self):
+    def test_sos_opens_page_and_images_exist(self):
         for language in care_api.LANGS:
             items = definitions(language)
             self.assertNotIn("tel:", json.dumps(items))
-            self.assertNotIn("119", json.dumps(items))
+            self.assertIn("https://liff.line.me/1-test/care/sos", json.dumps(items))
             for item in items.values():
                 image = ROOT / "static/caregiver/liff" / item["image"]
                 self.assertLess(image.stat().st_size, 1024 * 1024)
