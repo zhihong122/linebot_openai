@@ -159,3 +159,26 @@ class ReportToChinese(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RealModelFindings(unittest.TestCase):
+    """2026-12-30 用真的 gpt-oss:20b 測到的情況。"""
+
+    def test_good_reports_are_accepted_and_wrong_symptoms_rejected(self):
+        for source, translated, reason in (
+                ("Bà bị chóng mặt và đau ngực từ 3 giờ chiều, không ăn được", "長者於下午三點起出現頭暈與胸痛，已無法進食。", None),
+                ("Nenek pusing, tidak mau makan, kaki kiri bengkak sejak kemarin", "長者頭暈，拒絕進食，左腳自昨日起腫脹。", None),
+                ("Nahilo si lola at nagsuka 2 beses", "奶奶頭暈並且嘔吐兩次。", None),
+                ("Nahilo si lola at nagsuka 2 beses", "奶奶拉肚子並且嘔吐兩次。", "symptom"),
+                ("Jatuh dua kali, tidak berdarah", "跌倒2次，沒有流血", None),
+                ("Jatuh dua kali, tidak berdarah", "跌倒3次，沒有流血", "numbers"),
+                ("Muntah 2 kali, tidak demam", "吐了兩次，發燒", "negation_lost")):
+            self.assertEqual(t.check_report(source, translated), reason, translated)
+
+    def test_timing_line_is_not_shown_to_caregivers(self):
+        self.assertEqual(care_ask.body_of("可能頭痛。\n\nRAG 處理耗時：2.11 秒\n\n資料來源：\nx"), "可能頭痛。")
+
+    def test_grapefruit_uses_the_fixed_name(self):
+        fake, sent = model({1: "Không dùng cùng [[1]]."})
+        with fake:
+            self.assertEqual(t.translate_answer("不可與葡萄柚汁併用。", "vi"), "Không dùng cùng nước ép bưởi chùm (grapefruit).")
