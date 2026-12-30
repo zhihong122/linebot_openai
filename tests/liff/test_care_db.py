@@ -64,6 +64,7 @@ class CareFlow(unittest.TestCase):
             (app, "get_messaging_api", lambda: (SimpleNamespace(close=lambda: None), api)),
         ):
             p = patch.object(target, name, value); p.start(); self.addCleanup(p.stop)
+        p = patch("RAG.rag.translate.report_to_chinese", side_effect=lambda text: None); self.to_chinese = p.start(); self.addCleanup(p.stop)
         p = patch("liff.care_api.verify_id_token", side_effect=lambda token, channel: token); p.start(); self.addCleanup(p.stop)
         p = patch("liff.elder_api.verify_id_token", side_effect=lambda token, channel: token); p.start(); self.addCleanup(p.stop)
         self.client = app.app.test_client()
@@ -305,6 +306,32 @@ class CareFlow(unittest.TestCase):
         self.assertEqual(self.sql("SELECT report_type,severity FROM abnormal_reports"), [("嘔吐", "urgent")])
         self.assertEqual(self.call("U-care", "POST", "report", {"issues": []}).status_code, 400)
         self.assertEqual(self.call("U-care", "POST", "report", {"issues": ["x"]}).status_code, 400)
+
+    def test_family_reads_chinese_when_the_caregiver_writes_another_language(self):
+        self.to_chinese.side_effect = lambda text: "午餐後吐了2次，沒有發燒"
+        original = "Muntah 2 kali setelah makan siang, tidak demam"
+        self.call("U-care", "POST", "report", {"issues": ["vomiting"], "text": original})
+        self.assertIn("補充（系統翻譯）：午餐後吐了2次，沒有發燒", self.pushed[0][1])
+        self.assertNotIn("Muntah", self.pushed[0][1])
+        self.assertEqual(self.sql("SELECT description FROM abnormal_reports"), [("午餐後吐了2次，沒有發燒",)])
+        self.assertEqual(self.sql("SELECT original_text,chinese_text FROM report_originals ORDER BY id DESC LIMIT 1"),
+                         [(original, "午餐後吐了2次，沒有發燒")])
+        data = self.call("U-daughter", "GET", "family").get_json()
+        for part in ("feed", "reports"):
+            text = json.dumps(data[part], ensure_ascii=False)
+            self.assertIn("午餐後吐了2次", text, part)
+            self.assertNotIn("Muntah", text, part)
+
+    def test_report_is_still_sent_when_translation_fails(self):
+        self.to_chinese.side_effect = RuntimeError("mac is off")
+        response = self.call("U-care", "POST", "report", {"issues": ["vomiting"], "text": "muntah dan pusing"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("補充：muntah dan pusing（外語原文，尚未翻譯）", self.pushed[0][1])
+
+    def test_chinese_report_is_not_translated(self):
+        self.call("U-care", "POST", "report", {"issues": ["vomiting"], "text": "午餐後吐了"})
+        self.to_chinese.assert_not_called()
+        self.assertIn("補充：午餐後吐了", self.pushed[0][1])
 
     # ---------- SOS ----------
 

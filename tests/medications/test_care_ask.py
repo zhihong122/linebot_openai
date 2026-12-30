@@ -134,5 +134,28 @@ class Compose(unittest.TestCase):
             self.assertLessEqual(max(len(item["end"]), len(item["other"])), 20, code)
 
 
+class ReportToChinese(unittest.TestCase):
+    def ask(self, text, *replies, finish="stop"):
+        queue = list(replies)
+        create = lambda **_: SimpleNamespace(choices=[SimpleNamespace(
+            finish_reason=finish, message=SimpleNamespace(content=queue.pop(0)))])
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        client.with_options = lambda **_: client
+        with patch.object(t, "chat_client", lambda: client):
+            return t.report_to_chinese(text)
+
+    def test_only_foreign_text_is_translated(self):
+        for text in ("Muntah 2 kali", "nôn sau bữa trưa", "อาเจียน", "阿嬤 tidak mau makan dan muntah", "ဗိုက်နာတယ်"):
+            self.assertTrue(t.needs_chinese(text), text)
+        for text in ("午餐後吐了", "吃了 Panadol 後想吐", "", "38.5", "120/80"):
+            self.assertFalse(t.needs_chinese(text), text)
+
+    def test_wrong_numbers_or_lost_negation_are_rejected(self):
+        source = "Muntah 2 kali, suhu 38,5, tidak pusing"
+        self.assertEqual(self.ask(source, "吐了3次，體溫38.5，沒有頭暈", "吐了2次，體溫38.5，沒有頭暈"), "吐了2次，體溫38.5，沒有頭暈")
+        self.assertIsNone(self.ask(source, "吐了2次，體溫38.5，頭暈", "vomited 2 times, 38.5"))
+        self.assertIsNone(self.ask("pusing", "頭", "頭", finish="length"))
+
+
 if __name__ == "__main__":
     unittest.main()

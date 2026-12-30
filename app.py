@@ -23,7 +23,7 @@ from liff import receipts as liff_receipts
 from liff.care_api import care_language, care_url, register_care
 from liff.elder_api import medications_payload, register_liff
 from openai import OpenAI
-from medications import care_ask, care_log, followups, name_check, reminders
+from medications import care_ask, care_log, followups, name_check, reminders, report_words
 from medications.medication_analyzer import analyze_medication_image
 from medications.medication_rag import enrich_medication_result
 from medications import medication_pick
@@ -337,7 +337,8 @@ def init_database():
         except Exception:
             cursor.execute("ROLLBACK TO SAVEPOINT care_migration")
             app.logger.error("Care log migration failed; caregiver change log disabled until fixed")
-        for label, module in (("invite", invites), ("bag_name", name_check), ("followup", followups)):
+        for label, module in (("invite", invites), ("bag_name", name_check), ("followup", followups),
+                              ("report_words", report_words)):
             cursor.execute(f"SAVEPOINT {label}_migration")
             try:
                 module.migrate(cursor)
@@ -3544,9 +3545,13 @@ def save_caregiver_issue(patient, reported_by, issue_type, description=None):
 
 
 def save_caregiver_report(patient, reported_by, issue_types, description=None, meal_slot=None):
-    """看護異常回報或「無法給藥」。通知家庭群組（沒有群組則私訊家屬），內容完整。"""
+    """看護異常回報或「無法給藥」。通知家庭群組（沒有群組則私訊家屬），內容完整。
+
+    看護用外語寫的說明先翻成中文，通知和所有家屬頁面都顯示中文；翻不了時照傳原文並註明。
+    """
     now = taipei_now()
-    description = (description or "").strip()
+    original = (description or "").strip()
+    description, chinese, foreign = report_words.for_family(original)
     names = [CAREGIVER_ISSUES.get(item, CAREGIVER_ISSUES["other"])[1] for item in issue_types]
     summary = "、".join(names) or CAREGIVER_ISSUES["other"][1]
     action = "dose_refused" if meal_slot else "report"
@@ -3566,6 +3571,8 @@ def save_caregiver_report(patient, reported_by, issue_types, description=None, m
         care_log.add(cursor, patient["patient_id"], reported_by, action, item=slot_name,
                      after="：".join(filter(None, (summary, description))),
                      target_id=f"{now.date()}:{meal_slot}" if meal_slot else None)
+        if foreign:
+            report_words.keep_original(cursor, patient["patient_id"], reported_by, original, chinese)
         cursor.execute("SELECT COALESCE(NULLIF(display_name,''),'看護') FROM app_users WHERE id=%s", (reported_by,))
         row = cursor.fetchone()
         reporter = row[0] if row else "看護"
@@ -3580,7 +3587,7 @@ def save_caregiver_report(patient, reported_by, issue_types, description=None, m
     lines.append(f"{'原因' if slot_name else '狀況'}：{summary}")
     tail = [f"時間：{now.strftime('%m/%d %H:%M')}", f"回報人：{reporter}"]
     link = care_url("family", patient["patient_id"])
-    lines += ([f"補充：{description}"] if description else []) + tail
+    lines += ([f"補充{'（系統翻譯）' if chinese else ''}：{description}"] if description else []) + tail
     if link:
         lines.append(f"查看詳情：{link}")
     try:
