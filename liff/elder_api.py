@@ -415,8 +415,6 @@ def register_liff(app, svc):
     @photo_api
     def elder_upload(line_user_id, patient, body):
         """頁面上選的藥袋照片。存好後由聊天室回條觸發辨識，結果照原本流程送到聊天室。"""
-        if patient.get("simulated"):
-            raise ApiError("模擬長者不能上傳藥袋照片", 403)
         photo = request.files.get("photo")
         if not photo:
             raise ApiError("請先拍照或選一張照片")
