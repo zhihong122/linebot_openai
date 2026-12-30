@@ -4,7 +4,7 @@ from medications.medication_identity import bag_identity
 from medications.layered_identity import layered_match, recall_pattern
 from decimal import Decimal
 
-from medications.medication_identity import _ingredient_tokens, clean, dosage_form, license_key, name_pattern, present
+from medications.medication_identity import _ingredient_tokens, clean, dosage_form, license_digits, license_key, name_pattern, present
 
 PRIORITIES = ("trade_name", "name_zh", "strength", "manufacturer", "ingredient")
 OPHTHALMIC_FORMS = {"眼用軟膏", "眼藥膏", "點眼膏劑", "eye ointment", "ophthalmic ointment"}
@@ -75,7 +75,8 @@ def _form(text):
 def find_identity(cur, observed):
     """Retrieve product candidates linked to a verified leaflet version."""
     observed = bag_identity(observed)
-    if observed.get("conflicting_fields"):
+    licensed = present(observed.get("license_number")) and license_key(observed.get("license_number"))
+    if observed.get("conflicting_fields") and not licensed:
         return {"status": "not_found", "candidate_ids": []}
     pattern = recall_pattern(observed)
     patterns = tuple(name_pattern(identity_key(observed.get(key))) for key in ("trade_name", "name_zh"))
@@ -100,7 +101,7 @@ def find_identity(cur, observed):
         WHERE l.verified
           AND (
               normalize(d.ingredient, NFKC) ILIKE %s ESCAPE '!'
-              OR rag_v2.identity_key(m.license_no) = %s
+              OR rag_v2.identity_key(m.license_no) LIKE %s
               OR rag_v2.identity_key(m.name_en) LIKE %s ESCAPE '!'
               OR rag_v2.identity_key(m.name_zh) LIKE %s ESCAPE '!'
               OR EXISTS (
@@ -111,10 +112,10 @@ def find_identity(cur, observed):
               )
           )
         """,
-        (pattern, license_key(observed.get("license_number")), *patterns, *patterns),
+        (pattern, license_digits(observed.get("license_number")) if licensed else "", *patterns, *patterns),
     )
     rows = cur.fetchall()
-    if pattern or (present(observed.get("license_number")) and license_key(observed.get("license_number"))):
+    if pattern or licensed:
         keys = ("drug_id", "source_id", "license_number", "name_zh", "name_en",
                 "manufacturer", "strength", "dosage_form", "package_size", "ingredient", "aliases")
         return layered_match(observed, [dict(zip(keys, row)) for row in rows])

@@ -132,6 +132,37 @@ def license_key(text):
     return re.sub(r'\s+', '', clean(text))
 
 
+_LICENSE = re.compile(r'([\u3400-\u9fff]*?字)?第?(\d{4,6})號?')
+
+
+def license_numbers(text):
+    """一格裡的所有許可證字號。「衛部藥輸字第028107號／第028108號」是兩個，字別沿用前一個。
+
+    一份仿單涵蓋多個含量時，資料的同一格會寫多個字號，藥袋只印其中一個。
+    """
+    found, prefix = [], ''
+    for match in _LICENSE.finditer(license_key(text)):
+        prefix = match.group(1) or prefix
+        found.append(f'{prefix}第{int(match.group(2)):06d}號')
+    return found
+
+
+def license_digits(text):
+    """給 SQL 縮小範圍用的 LIKE 樣式；讀不出號碼時用整串。"""
+    if not license_key(text):
+        return None
+    numbers = license_numbers(text)
+    return f"%{int(numbers[0][-7:-1])}%" if len(numbers) == 1 else license_key(text)
+
+
+def same_license(printed, official):
+    """藥袋印的字號是不是這筆資料的字號。讀不出號碼格式時，退回整串比對。"""
+    wanted = license_numbers(printed)
+    if len(wanted) != 1:
+        return bool(license_key(printed)) and license_key(printed) == license_key(official)
+    return wanted[0] in license_numbers(official)
+
+
 def _ingredient_tokens(text):
     text = STRENGTH_RE.sub(' ', clean(text))
     ignored = {'each', 'contains', 'contain', 'tablet', 'tablets', 'capsule',

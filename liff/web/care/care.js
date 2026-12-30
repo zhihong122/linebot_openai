@@ -1,7 +1,8 @@
 /* 安心藥管家：看護與家屬頁面 /liff/care/<page>?p=<長者>
  * 看護：today、history、medicines、photo、report、calendar、patients
  * 家屬：family（今日狀況）、history、medicines、calendar、summary、settings，畫面在 family.js
- * 長者從群組卡片點進來時，轉到原本的長者頁面。
+ * 三種身份共用：sos（緊急求助）。119 按鈕一開頁面就畫出來，不等名單載入。
+ * 長者從群組卡片點進來時，除了 SOS，轉到原本的長者頁面。
  * 每個 API 都帶 ID token，後端會再檢查這個人有沒有這位長者的權限。 */
 (() => {
   'use strict';
@@ -14,10 +15,10 @@
   const ISSUES = [['refuse_service', 'refuse', 'r0'], ['body_discomfort', 'unwell', 'r1'], ['vomiting', 'vomit', 'r2'], ['missing_medication', 'search', 'r3']];
   const COLORS = ['#5b4694', '#0f6f66', '#8a4b12', '#8a2f5b', '#2f5f8a'];
   const FAMILY_COLORS = ['#1a7d4a', '#0f6f8a', '#8a4b12', '#5b4694', '#8a2f5b'];
-  const FAMILY_PAGES = ['family', 'history', 'medicines', 'calendar', 'summary', 'settings', 'patients'];
+  const FAMILY_PAGES = ['family', 'history', 'medicines', 'calendar', 'summary', 'settings', 'patients', 'sos'];
   const PAGES = {
     today: ['today', 'pill'], history: ['today', 'pill'], medicines: ['meds', 'meds'], photo: ['photo', 'camera'],
-    report: ['report', 'warn'], calendar: ['cal', 'calendar'], patients: ['choose', 'family'],
+    report: ['report', 'warn'], calendar: ['cal', 'calendar'], patients: ['choose', 'family'], sos: ['sos', 'siren'],
     family: [null, 'pill'], summary: [null, 'doc'], settings: [null, 'family'],
   };
   // 行程名稱存中文，家屬看得懂；看護頁面顯示成看護的語言。
@@ -51,8 +52,9 @@
     el.textContent = text; el.classList.add('on');
     clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.remove('on'), 3200);
   }
+  const wantsSos = () => /\/sos\/?$/.test(location.pathname);
   function fail(message) {
-    app.innerHTML = `<div class="fail"><p>${esc(message)}</p><button class="pri" data-a="reload">${esc(t('reload'))}</button></div>`;
+    app.innerHTML = `<div class="fail"><p>${esc(message)}</p><button class="pri" data-a="reload">${esc(t('reload'))}</button>${wantsSos() ? dial119() : ''}</div>`;
   }
   async function api(method, path, body, needPatient = true, extra = {}) {
     const token = liff.getIDToken();
@@ -138,8 +140,7 @@
     report() {
       if (view.sent) {
         const r = view.sent;
-        return `<div class="hero ok"><div class="circ" style="color:#fff">${svg(44, I.ok)}</div><h3>${t('rsent')}</h3><span>${esc(r.sent ? t('sentn', {t: r.at, n: r.sent}) : t('sent0', {t: r.at}))}</span></div>
-          ${r.contacts.length ? `<div class="lbl">${t('talk')}</div>` + r.contacts.map(c => `<a class="pri" href="tel:${esc(c.phone)}">${svg(22, I.phone)}${esc(t('call', {c: c.name}))}<br>${esc(c.phone)}</a>`).join('') : ''}`;
+        return `<div class="hero ok"><div class="circ" style="color:#fff">${svg(44, I.ok)}</div><h3>${t('rsent')}</h3><span>${esc(r.at)}</span></div><p class="hint">${t('urgent')}</p><button class="red" data-a="go" data-v="sos">${t('sos')}</button>`;
       }
       return `<div style="font-size:18px;padding:0 4px;font-weight:500">${esc(view.slot ? t('why', {s: slotName(view.slot)}) : t('what'))}</div>
         <div class="tiles">${ISSUES.map(([k, ic, tx]) => `<button data-a="issue" data-v="${k}" aria-pressed="${view.on.includes(k)}">${img(ic)}${t(tx)}</button>`).join('')}</div>
@@ -158,7 +159,22 @@
             ${view.del === e.id ? `<div class="warnb"><span>${t('sure')}</span><button class="red" data-a="remove" data-v="${esc(e.id)}">${t('yes')}</button><button class="sec" data-a="del" data-v="">${t('no')}</button></div>`
               : `<div class="btns"><button class="pri" data-a="edit" data-v="${esc(e.id)}">${t('edit')}</button><button class="sec dl" data-a="del" data-v="${esc(e.id)}">${t('del')}</button></div>`}</div>`;
         }).join('') + (isFamily() ? `<div class="card"><div class="perm" style="margin:0"><span>允許長者修改行事曆</span><button class="sw" role="switch" data-a="allow" aria-checked="${data.elder_calendar}" aria-label="允許長者修改行事曆"></button></div><small>有看護時，長者預設只能看。</small></div>`
+          + `<div class="card"><div class="perm" style="margin:0"><span>回診提醒</span><button class="sw" role="switch" data-a="followup" aria-checked="${!!data.followup}" aria-label="回診提醒"></button></div><small>回診前 3 天上午 9 點，用 LINE 通知長者和您。名稱有「回診」、「看診」或「門診」的行程才會提醒。</small></div>`
           : `<p class="hint">${t('famadd')}</p>`);
+    },
+    // 第一項通知全部，接著每一位家人，最後是 119。
+    sos() {
+      const people = data.people, sent = view.sent;
+      const role = x => x.role === 'caregiver' ? t('rolec') : x.role === 'family' ? t('rolef') : x.relationship || t('rolee');
+      const call = x => x.phone ? `<a class="pri" href="tel:${esc(x.phone)}">${svg(22, I.phone)}${esc(t('call', {c: x.name}))}</a>` : '';
+      const result = sent ? `<div class="hero ${sent.sent ? 'ok' : ''}" role="status"><h3>${esc(t(sent.sent ? 'sosok' : 'sosbad'))}</h3>
+        <span>${esc(sent.failed && sent.sent ? t('sospart', {n: sent.sent, f: sent.failed}) : sent.sent ? t('sosn', {n: sent.sent}) : t('soscall'))}</span></div>` : '';
+      const button = (id, text) => view.sure === id
+        ? `<div class="warnb"><span>${esc(t('sossure', {c: text}))}</span><button class="red" data-a="sosyes" data-v="${esc(id)}">${t('sosyes')}</button><button class="sec" data-a="sosask" data-v="">${t('cancel')}</button></div>` : '';
+      const all = people.some(x => x.line)
+        ? button('all', t('sosall')) || `<button class="red" data-a="sosask" data-v="all">${t('sosall')}</button>` : `<div class="card">${t('sosnone')}</div>`;
+      return result + all + people.map(x => `<div class="card"><div class="fr"><span><b>${esc(x.name)}</b><small>${esc(role(x))}</small></span>${
+        x.line && view.sure !== x.id ? `<button class="sec mini" data-a="sosask" data-v="${esc(x.id)}">${t('sosone')}</button>` : ''}</div>${button(x.id, x.name)}${call(x)}</div>`).join('') + dial119();
     },
     patients() {
       if (isFamily()) return me.patients.map((p, i) => `<button class="pt" data-a="patient" data-v="${esc(p.id)}"><i style="background:${color(i)}">${i + 1}</i><span><b>${esc(p.name)}</b></span>${svg(24, I.next)}</button>`).join('')
@@ -171,6 +187,8 @@
       }).join('') || `<div class="hero none"><h3 style="color:var(--ink)">${t('nopat')}</h3></div>`;
     },
   };
+  // 只開啟手機的撥號畫面，由本人按下撥出。
+  const dial119 = () => `<a class="red dial" href="tel:119">${svg(26, I.phone)}119</a><p class="hint">${t('dial')}</p>`;
   function form() {
     const f = view.form;
     return `<div class="lbl">${t(f.id ? 'edit' : 'add')}</div><div class="card" style="gap:14px"><strong>${t('kind')}</strong>
@@ -183,17 +201,18 @@
   }
 
   function draw() {
+    const urgent = page === 'patients' && back === 'sos';
     document.documentElement.lang = LOCALE[lang];
     const [title, icon] = isFamily() ? family.PAGE[page] : [t(PAGES[page][0]), PAGES[page][1]], p = patient();
     document.documentElement.classList.toggle('is-family', isFamily());
     document.title = title;
     const n = me.patients.indexOf(p), tone = color(Math.max(0, n));
     const who = p && page !== 'patients' ? `<div class="who" style="background:${tone}"><i style="color:${tone}">${n + 1}</i><b>${esc(p.name)}</b>${me.patients.length > 1 ? `<button data-a="go" data-v="patients">${svg(18, I.swap)}${t('ch')}</button>` : ''}</div>` : '';
-    app.innerHTML = `<div class="lt">${img(icon)}<h2>${esc(title)}</h2></div>${who}<div class="body">${(isFamily() && family.DRAW[page] || DRAW[page])()}</div><div class="foot"><button data-a="close">${t('tomenu')}</button></div>`;
+    app.innerHTML = `<div class="lt">${img(icon)}<h2>${esc(title)}</h2></div>${who}<div class="body">${(isFamily() && family.DRAW[page] || DRAW[page])()}${urgent ? dial119() : ''}</div><div class="foot"><button data-a="close">${t('tomenu')}</button></div>`;
   }
 
   /* ---------- 載入 ---------- */
-  const LOAD = {today: 'today', history: 'history', medicines: 'medicines', calendar: 'calendar', family: 'family', summary: 'summary', settings: 'settings'};
+  const LOAD = {today: 'today', history: 'history', medicines: 'medicines', calendar: 'calendar', family: 'family', summary: 'summary', settings: 'settings', sos: 'sos'};
   const family = window.CARE_FAMILY({
     esc, img, api, toast, go, patient, account: by => account(by), draw: () => draw(),
     get data() { return data; }, set data(value) { data = value; },
@@ -204,6 +223,7 @@
   async function go(next, state = {}) {
     if (page !== 'patients') back = page;
     const mine = ++seq;
+    if (me.role === 'elderly') next = 'sos'; // 長者在這裡只用 SOS，其他頁面在 /liff/
     if (isFamily() ? !FAMILY_PAGES.includes(next) : ['family', 'summary', 'settings'].includes(next)) next = isFamily() ? 'family' : 'today';
     // 家屬還沒有長者時，只能先到「家庭與設定」新增。
     if (!patient() && !(isFamily() && next === 'settings' && !me.patients.length)) next = 'patients';
@@ -289,6 +309,12 @@
     async remove(v) { data = await api('DELETE', `calendar/${encodeURIComponent(v)}`); view = {}; draw(); toast(isFamily() ? t('saved') : t('deleted')); },
     feed(v) { view.all = v === 'all'; draw(); },
     async restore(v) { data.feed = (await api('POST', `calendar/${encodeURIComponent(v)}/restore`)).feed; draw(); toast('已復原行程'); },
+    async followup() { data.followup = (await api('POST', 'followup', {enabled: !data.followup})).followup; draw(); toast(data.followup ? '已開啟回診提醒' : '已關閉回診提醒'); },
+    sosask(v) { view = {sure: v || null, sent: view.sent}; draw(); },
+    async sosyes(v) {
+      try { view = {sent: await api('POST', 'sos', {to: v})}; } catch (_) { view = {sent: {sent: 0, failed: 1}}; }
+      draw(); window.scrollTo(0, 0);
+    },
     async allow() { const r = await api('POST', 'elder-calendar', {allowed: !data.elder_calendar}); Object.assign(data, r); draw(); },
   };
   app.addEventListener('click', async event => {
@@ -320,6 +346,12 @@
   });
 
   async function start() {
+    // 名單還沒載入、沒有網路或登入失敗時，119 都按得到。
+    if (wantsSos()) {
+      const code = (navigator.language || '').toLowerCase().split('-')[0];
+      lang = ORDER.includes(code) ? code : 'en';
+      app.innerHTML = `<div class="fail"><p>載入中 Loading...</p>${dial119()}</div>`;
+    }
     if (!LIFF_ID || LIFF_ID === '__LIFF_ID__') return fail('LIFF is not ready.');
     try { await liff.init({liffId: LIFF_ID, withLoginOnExternalBrowser: true}); } catch (_) { return fail(t('failed')); }
     if (!liff.isLoggedIn()) { liff.login({redirectUri: location.href}); return; }
@@ -327,7 +359,7 @@
     if (params.has('liff.state')) return;
     const wanted = location.pathname.replace(/\/+$/, '').split('/').pop();
     try { me = await api('GET', 'me', null, false); } catch (error) { return fail(error.message); }
-    if (me.role === 'elderly') { location.replace('/liff/' + ({calendar: 'calendar', report: 'sick', medicines: 'mine'}[wanted] || 'today')); return; }
+    if (me.role === 'elderly' && wanted !== 'sos') { location.replace('/liff/' + ({calendar: 'calendar', report: 'sick', medicines: 'mine'}[wanted] || 'today')); return; }
     const phone = (liff.getLanguage() || navigator.language || 'en').toLowerCase().split('-')[0];
     lang = me.languages.includes(phone) ? phone : me.languages[0];
     const asked = params.get('p');

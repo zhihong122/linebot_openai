@@ -107,11 +107,26 @@ class Layers(unittest.TestCase):
         self.assertEqual((result['status'], result['drug_id'], result['matched_fields']),
                          ('matched', 10, ['license_number']))
 
-    def test_license_contradicted_by_bag_refuses(self):
-        bag = dict(license_number='衛署藥製字第057798號', ingredient='Metformin 500mg')
-        self.assertEqual(layered_match(bag, [ASCOFEN])['reason'], 'license_conflict')
-        bag = dict(license_number='衛署藥製字第057798號', ingredient='Aceclofenac', strength='200mg')
-        self.assertEqual(layered_match(bag, [ASCOFEN])['reason'], 'license_conflict')
+    def test_found_license_skips_every_other_layer(self):
+        # 台灣同藥不同含量、劑型的字號不同，字號查得到就是唯一一款。
+        for extra in (dict(ingredient='Metformin 500mg'), dict(ingredient='Aceclofenac', strength='200mg'),
+                      dict(ingredient='Aceclofenac 100mg', dosage_form='膠囊'), dict(trade_name='Other')):
+            result = layered_match(dict(license_number='衛署藥製字第057798號', **extra), [ACLOPAIN, ASCOFEN])
+            self.assertEqual((result['status'], result['drug_id'], result['matched_fields']),
+                             ('matched', 10, ['license_number']))
+
+    def test_one_leaflet_with_several_licenses(self):
+        verquvo = drug(70, '偉卡沃膜衣錠2.5、5、10毫克', 'Verquvo', 'Vericiguat',
+                       '衛部藥輸字第028107號／第028108號／第028109號')
+        for number in ('028107', '028108', '028109'):
+            bag = dict(license_number=f'衛部藥輸字第{number}號')
+            self.assertEqual(layered_match(bag, [ASCOFEN, verquvo])['drug_id'], 70)
+        for wrong in ('衛部藥輸字第028106號', '衛署藥製字第028107號'):
+            self.assertEqual(layered_match(dict(license_number=wrong), [verquvo])['reason'], 'license_not_found')
+
+    def test_duplicate_rows_of_one_license_are_one_product(self):
+        copy = dict(ASCOFEN, drug_id=11)
+        self.assertEqual(layered_match(dict(license_number='衛署藥製字第057798號'), [copy, ASCOFEN])['drug_id'], 10)
 
     def test_missing_license_text_is_ignored(self):
         bag = dict(license_number='未標示', trade_name='Ascofen', ingredient='Aceclofenac 100mg')

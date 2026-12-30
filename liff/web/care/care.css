@@ -118,3 +118,6 @@ a.pri,a.red{text-decoration:none;display:flex;align-items:center;justify-content
 .mx{width:100%;border-collapse:separate;border-spacing:3px;table-layout:fixed;font-size:15px;text-align:center}.mx th{font-size:13px;font-weight:700}.mx td{height:32px;border-radius:6px;font-weight:700}
 .g1{background:#cfeeda;color:#0f4a24}.l1{background:#ffe0b8;color:#6b3300}.z1{background:#f6d3d9;color:#7a1226}.s1{background:#e3e0f0;color:#3f2f73}.e1{background:#eef0f2}
 .lgd{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:15px;font-weight:700}.card>svg{width:100%;height:auto;display:block}.url{overflow-wrap:anywhere;user-select:all;-webkit-user-select:all;font-size:15px}
+
+/* SOS：119 和其他選項分開，減少誤觸 */
+.dial{gap:10px;margin-top:22px;font-size:26px;min-height:68px}.fail .dial{margin-top:28px}

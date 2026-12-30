@@ -128,8 +128,8 @@ MENU_DEFINITIONS = {
                 capture_area(1663, 0, 837, "elder_medication_report"),
                 main_area(0, 843, 833, "sick", "elder_discomfort", "不舒服回報"),
                 main_area(834, 843, 833, "calendar", "elder_calendar", "行事曆"),
-                # 緊急求助不等網頁載入，維持子選單。
-                main_area(1663, 843, 837, None, "elder_sos", "緊急求助"),
+                # 有 LIFF 時直接開 SOS 頁；頁面上的 119 不等名單載入就能按。
+                main_area(1663, 843, 837, "care/sos", "elder_sos", "緊急求助"),
             ],
         },
         # 新主選單圖（右上是問藥・拍藥袋）只在接 LIFF 時使用。

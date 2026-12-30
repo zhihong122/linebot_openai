@@ -77,6 +77,14 @@ class PrescriptionImportTests(unittest.TestCase):
         self.assertEqual(import_prescription(self.cursor, "scan", self.facts, self.today)["status"], "name_mismatch")
         self.cursor.execute.assert_called_once()
 
+    def test_uploader_confirmation_replaces_name_check(self):
+        for printed in ("王大明", None):
+            with self.subTest(printed=printed):
+                self.facts["patient_name"] = printed
+                self.cursor.fetchone.side_effect = [("patient", "王小明"), None, ("med",)]
+                summary = import_prescription(self.cursor, "scan", self.facts, self.today, name_confirmed=True)
+                self.assertEqual((summary["status"], summary["added"]), ("processed", 1))
+
     def test_does_not_reinsert_existing_medication(self):
         self.cursor.fetchone.side_effect = [("patient", "王小明"), ("existing",)]
         summary = import_prescription(self.cursor, "scan", self.facts, self.today)

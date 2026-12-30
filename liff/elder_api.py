@@ -209,7 +209,7 @@ def calendar_payload(svc, patient):
             "title": item.get("title") or "未命名行程",
             "location": item.get("location") or "",
             "starts_at": local.strftime("%Y-%m-%dT%H:%M"),
-            "follow_up": item.get("event_type") == "follow_up",
+            "follow_up": svc.is_visit(item),
             "days_left": (local.date() - today).days,
         })
     return {"patient_name": patient["patient_name"], "events": events,
@@ -472,9 +472,9 @@ def register_liff(app, svc):
         if other:
             occurred_at = svc.save_discomfort(patient, patient["user_id"], "其他問題", other)
         summary = "、".join(symptoms + ([other] if other else []))
-        sent = svc.tell_discomfort(patient, summary, occurred_at)
-        text = svc.discomfort_text(summary, occurred_at, sent)
-        return {"sent": sent, "receipt": receipt(line_user_id, f"我不舒服：{summary}"[:100], "text", text)}
+        svc.tell_discomfort(patient, summary, occurred_at)
+        text = svc.discomfort_text(summary, occurred_at)
+        return {"receipt": receipt(line_user_id, f"我不舒服：{summary}"[:100], "text", text)}
 
     # ---------- 行事曆 ----------
 

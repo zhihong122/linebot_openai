@@ -57,9 +57,9 @@ class LeafletDB(unittest.TestCase):
         self.assertTrue(result['sources'])
         missing = service.search_medication_sources({'license_number': '測試藥製字第999999號'})
         self.assertEqual(missing['identity_match']['reason'], 'license_not_found')
-        conflict = service.search_medication_sources(
+        other = service.search_medication_sources(
             {'license_number': '測試藥製字第000001號', 'ingredient': 'Betadrug 250mg'})
-        self.assertEqual(conflict['identity_match']['reason'], 'license_conflict')
+        self.assertEqual(other['identity_match']['drug_id'], self.alpha)
 
     def test_bag_with_ingredient(self):
         from RAG.rag import service

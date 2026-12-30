@@ -9,10 +9,12 @@ Each layer narrows the candidates produced by a recall query; it never widens th
    (extended, enteric) must agree.
 4. Trade name and Chinese name: similarity ranking only, never a hard condition.
 5. Manufacturer: ranking bonus only.
-6. License number: when printed and found, it decides the product directly.
+6. License number: checked first. In Taiwan each strength and dosage form has its own
+   number, so a printed number that is found decides the product directly and layers
+   1-5 are not run. A printed number that is not found is refused, never substituted.
 
 Outcome:
-  matched   (outcome=auto)    one candidate left and strength or license verified
+  matched   (outcome=auto)    license number found, or one candidate left and strength verified
   ambiguous (outcome=pick)    several left, or one left without verified strength;
                               the user picks from `candidates`
   not_found (outcome=refuse)  none left; ask a pharmacist
@@ -25,7 +27,7 @@ from decimal import Decimal, InvalidOperation
 from difflib import SequenceMatcher
 
 from medications.medication_identity import (
-    STRENGTH_RE, bag_identity, clean, dosage_form, license_key, present, product_name,
+    STRENGTH_RE, bag_identity, clean, dosage_form, license_key, present, product_name, same_license,
 )
 
 # Counter-ions and hydration words removed from the END of an ingredient name.
@@ -281,26 +283,22 @@ def _strength_check(wanted, candidate):
     return 'unknown'
 
 
+def license_match(printed, candidates):
+    """許可證字號查得到就是那一款，不再比對學名、含量、劑型；查不到就拒絕，不找替代品。"""
+    found = [c for c in candidates if same_license(printed, c.get('license_number'))]
+    if not found:
+        return dict(status='not_found', outcome='refuse', candidate_ids=[], reason='license_not_found')
+    # 同一個字號重複匯入時內容相同，固定用最早的一筆。
+    c = min(found, key=lambda item: item['drug_id'])
+    return dict(status='matched', outcome='auto', matched_fields=['license_number'], **{
+        k: c.get(k) for k in ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en')})
+
+
 def layered_match(observed, candidates):
     observed = bag_identity(observed)
     wanted = parse_components(observed.get('ingredient'), observed.get('strength'))
-    license_no = license_key(observed.get('license_number')) if present(observed.get('license_number')) else ''
-    if license_no:
-        # Layer 6 first: a printed license selects the product. The other layers
-        # still run on it, so an OCR misread that contradicts the bag is refused.
-        candidates = [c for c in candidates if license_key(c.get('license_number')) == license_no]
-        if not candidates:
-            return dict(status='not_found', outcome='refuse', candidate_ids=[], reason='license_not_found')
-        if not wanted:
-            ids = sorted({c['drug_id'] for c in candidates})
-            if len(ids) > 1:
-                choices = [dict(drug_id=c['drug_id'], name_zh=c.get('name_zh'), name_en=c.get('name_en'),
-                                license_number=c.get('license_number'), score=0.0) for c in candidates]
-                return dict(status='ambiguous', outcome='pick', candidate_ids=ids, candidates=choices[:MAX_CHOICES],
-                            total_candidates=len(ids), reason='multiple_products')
-            c = candidates[0]
-            return dict(status='matched', outcome='auto', matched_fields=['license_number'], **{
-                k: c.get(k) for k in ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en')})
+    if present(observed.get('license_number')) and license_key(observed.get('license_number')):
+        return license_match(observed.get('license_number'), candidates)
     if not wanted:
         return dict(status='not_found', outcome='refuse', candidate_ids=[], reason='no_ingredient')
     if len({b for b, _, _ in wanted}) != len(wanted):
@@ -345,34 +343,23 @@ def layered_match(observed, candidates):
             evidence.append('name')
         if maker:
             evidence.append('manufacturer')
-        license_hit = bool(license_no) and license_no == license_key(candidate.get('license_number'))
-        if license_hit:
-            evidence.append('license_number')
         survivors.append(dict(candidate=candidate, evidence=evidence, strength=strength,
-                              score=similarity + (0.2 if maker else 0.0), license_hit=license_hit,
+                              score=similarity + (0.2 if maker else 0.0),
                               product=similarity >= NAME_CONFIRM or maker))
 
-    # Layer 6: a printed license number that is found decides directly.
-    licensed = [s for s in survivors if s['license_hit']]
-    if license_no and licensed:
-        survivors = licensed
-    elif license_no and survivors:
-        # Printed but not in the database: the product is not here; do not substitute.
-        return dict(status='not_found', outcome='refuse', candidate_ids=[], reason='license_not_found')
     # Layers 4-5 rank only; a single product id can appear in several rows.
     by_id = {}
     for item in sorted(survivors, key=lambda s: (-s['score'], s['candidate']['drug_id'])):
         by_id.setdefault(item['candidate']['drug_id'], item)
     ranked = list(by_id.values())
     if not ranked:
-        reason = ('license_conflict' if license_no else
-                  'contradiction' if dropped['strength'] or dropped['dosage_form'] else 'insufficient_evidence')
+        reason = ('contradiction' if dropped['strength'] or dropped['dosage_form'] else 'insufficient_evidence')
         return dict(status='not_found', outcome='refuse', candidate_ids=[], reason=reason, dropped=dropped)
     top = ranked[0]
     # Names never exclude, but a product named on the bag that only one survivor matches
     # decides between products of the same ingredient, strength and form.
     decisive = len(ranked) == 1 or not any(item['product'] for item in ranked[1:])
-    if decisive and (top['license_hit'] or (top['strength'] == 'verified' and top['product'])):
+    if decisive and top['strength'] == 'verified' and top['product']:
         c = top['candidate']
         return dict(status='matched', outcome='auto', matched_fields=top['evidence'], **{
             k: c.get(k) for k in ('drug_id', 'source_id', 'license_number', 'name_zh', 'name_en')})

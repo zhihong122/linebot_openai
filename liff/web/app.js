@@ -357,7 +357,7 @@
           const r = await api('POST', 'discomfort', {symptoms: [...chosen], other: text});
           if (await sendReceipt(r.receipt)) { closePage(); return; }
           $('.tiles').remove(); $('.ask').remove();
-          $('.pad').innerHTML = `<div class="done-screen">${img('main_3')}<h2>${t('已記錄')}</h2><p class="hint">${t(r.sent ? '已傳訊息通知家屬。' : '這次沒有通知到家屬，請直接打電話告訴他們。')}</p></div>`;
+          $('.pad').innerHTML = `<div class="done-screen">${img('main_3')}<h2>${t('回報已送出')}</h2><p class="hint">${t('緊急狀況請使用「緊急求助」。')}</p></div>`;
         } catch (err) { toast(err.message); busy(e.currentTarget, false); }
       };
     };
@@ -462,12 +462,12 @@
       const cards = ev.map(e => {
         const x = new Date(e.starts_at.slice(0, 10) + 'T00:00');
         return `<div class="evc"><div class="dt"><small>${x.getMonth() + 1}月</small><b>${x.getDate()}</b><small>週${WD[x.getDay()]}</small></div>
-          <div class="evi"><b>${esc(t(e.title))}</b><small>${fmtTime(parseDT(e.starts_at))}・${t(e.follow_up ? '原訂回診' : '自行新增')}</small>${e.location ? `<small>${esc(e.location)}</small>` : ''}</div>
+          <div class="evi"><b>${esc(t(e.title))}</b><small>${fmtTime(parseDT(e.starts_at))}・${t(e.follow_up ? '回診' : '其他行程')}</small>${e.location ? `<small>${esc(e.location)}</small>` : ''}</div>
           ${data.locked ? '' : `<button class="sec auto" data-edit="${esc(e.id)}">${t('修改')}</button>`}</div>`;
       }).join('');
       layout('calendar', data.patient_name, nav,
         section(0, nav[0], (data.locked ? '' : `<button class="go" id="add">＋ ${t('新增行程')}</button>`) + (cards || `<div class="empty">${t(data.locked ? '目前沒有行程' : '目前沒有行程，按上面「新增行程」')}</div>`), t(data.locked ? '{n} 個行程・由看護和家屬安排' : '{n} 個行程・點「修改」可以改時間或刪除', {n: ev.length})) +
-        section(1, nav[1], fu.map(e => `<div class="remind"><b>${e.days_left === 0 ? t('今天') : t('{n} 天後', {n: e.days_left})}</b><div>${esc(t(e.title))}<br>${fmtDT(e.starts_at)}<br>${esc(e.location || t('地點未填寫'))}</div></div>`).join('') || `<div class="empty">${t('目前沒有回診單建立的回診提醒')}</div>`, t('回診前一天會在聊天室提醒')) +
+        section(1, nav[1], fu.map(e => `<div class="remind"><b>${e.days_left === 0 ? t('今天') : t('{n} 天後', {n: e.days_left})}</b><div>${esc(t(e.title))}<br>${fmtDT(e.starts_at)}<br>${esc(e.location || t('地點未填寫'))}</div></div>`).join('') || `<div class="empty">${t('目前沒有回診行程')}</div>`, t('家屬開啟提醒後，回診前 3 天會收到通知')) +
         section(2, nav[2], `<div class="hint">${t('近 7 天的服藥、不舒服回報、心率、血氧。看診時打開給醫師看。')}</div><button class="go" id="visit">${t('打開看診資料')}</button>`, t('給醫師看')), 'chips');
       if ($('#add')) $('#add').onclick = () => edit(null);
       $$('[data-edit]').forEach(b => b.onclick = () => edit(data.events.find(e => e.id === b.dataset.edit)));

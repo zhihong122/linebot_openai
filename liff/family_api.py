@@ -12,6 +12,7 @@ from .elder_api import ApiError
 
 ELDER_ROLES = {"elderly", "elder", "patient"}
 DAYS = (7, 30)
+ROLE_NAMES = {"elderly": "長者", "caregiver": "看護", "family": "家屬"}
 
 
 def _line(value, limit, label):
@@ -29,6 +30,17 @@ def bag_names(parsed):
         return []
     return [" ".join(filter(None, (item.get("name"), item.get("strength"))))
             for item in items if isinstance(item, dict) and isinstance(item.get("name"), str)][:20]
+
+
+def name_state(parsed):
+    """藥袋姓名核對的結果，給家屬看是誰確認的；相符或舊紀錄回傳 None。"""
+    check = parsed.get("name_check") if isinstance(parsed, dict) else None
+    if not isinstance(check, dict) or check.get("status") in {None, "matched"}:
+        return None
+    if check["status"] != "confirmed":
+        return {"status": check["status"]}
+    return {"status": "confirmed", "printed": check.get("printed") or "",
+            "by": care_log.account(check.get("by_role"), check.get("by") or "未命名")}
 
 
 def register_family(route, api, svc, with_cursor):
@@ -66,6 +78,7 @@ def register_family(route, api, svc, with_cursor):
         return {"bags": [{
             "at": row["created_at"].astimezone(svc.tz).strftime("%Y/%m/%d %H:%M"),
             "state": "done" if row["status"] == "completed" else "failed" if row["status"] == "failed" else "waiting",
+            "name_check": name_state(row["parsed_result"]),
             "names": bag_names(row["parsed_result"]), "by": f"{row['uploader_role']} {row['uploader_name']}",
         } for row in svc.bags(patient["patient_id"], 30)]}
 
@@ -110,9 +123,13 @@ def register_family(route, api, svc, with_cursor):
         patients = {str(p["user_id"]): str(p["patient_id"]) for p in actor["patients"]}
         assigned = svc.assigned(patient["user_id"]) if patient else []
         ids = {row["id"] for row in assigned}
+        names = svc.names([m["id"] for m in everyone["elderly"]])
         return {
-            "elders": [{"id": str(m["id"]), "patient": patients.get(str(m["id"])), "name": m["display_name"]}
+            "elders": [{"id": str(m["id"]), "patient": patients.get(str(m["id"])),
+                        **names.get(str(m["id"]), {"name": m["display_name"], "check": False})}
                        for m in everyone["elderly"]],
+            "invites": [{"id": row["id"], "name": row["display_name"], "role": ROLE_NAMES[row["member_role"]]}
+                        for row in svc.invites(family["id"])],
             "caregivers": [{**row, "assigned": True} for row in assigned] + [
                 {"id": str(m["id"]), "name": m["display_name"], "assigned": False}
                 for m in everyone["caregiver"] if str(m["id"]) not in ids],
@@ -139,35 +156,36 @@ def register_family(route, api, svc, with_cursor):
 
     @api("family")
     def member_add(actor, _patient, body, kind):
-        """先回傳找到的名字讓家屬核對，confirm 後才加入。"""
-        labels = {"elder": ("長者", "elderly"), "caregiver": ("看護", "caregiver"), "family": ("家屬", "family")}
+        """先回傳找到的名字讓家屬核對，confirm 後送出邀請；對方按同意才會加入。"""
+        labels = {"elder": "elderly", "caregiver": "caregiver", "family": "family"}
         if kind not in labels:
             raise ApiError("找不到這項功能", 404)
-        label, role = labels[kind]
+        role = labels[kind]
         patient, family = context(actor)
+        if not family["admin"]:
+            raise ApiError("只有家庭管理員可以邀請成員", 403)
         if kind == "caregiver":
             need(patient)
         target = svc.find_user(_line(body.get("line_id"), 64, "LINE User ID"))
         if not target:
-            raise ApiError("找不到這個 LINE User ID。請對方先加入 Bot 並選好身份。", 404)
-        actual = (target["role"] or "").lower()
-        if (actual not in ELDER_ROLES) if kind == "elder" else actual != role:
-            raise ApiError(f"這個帳號的身份不是{label}")
+            raise ApiError("找不到這個 LINE User ID。請對方先關注 Bot，再複製聊天室顯示的 ID。", 404)
+        if target["line_user_id"] == actor["line"]:
+            raise ApiError("這是您自己的帳號")
+        problem = svc.invite_problem(target, role)
+        if problem:
+            raise ApiError(problem)
+        if kind != "caregiver" and any(str(m["id"]) == str(target["id"]) for m in svc.members(family["id"], role)):
+            raise ApiError("這個人已經在家庭裡")
+        if kind == "caregiver" and any(row["id"] == str(target["id"]) for row in svc.assigned(patient["user_id"])):
+            raise ApiError("這位看護已經在照顧這位長者")
+        elder_name = _line(body.get("elder_name"), 40, "藥袋上的姓名") if kind == "elder" else None
         name = target["display_name"] or "未命名"
         if body.get("confirm") is not True:
             return {"found": name}
-        if kind == "family" and str(target["id"]) == str(actor["id"]):
-            raise ApiError("這是您自己的帳號")
-        svc.bind_member(family["id"], target["id"], role, actor["id"])
-        if kind == "elder":
-            patient_id = svc.ensure_patient(target["id"])
-            log(actor, patient_id, "elder_add", after=name)
-        elif kind == "caregiver":
-            svc.assign(family["id"], target["id"], patient["user_id"], actor["id"])
-            log(actor, patient["patient_id"], "caregiver_add", after=name)
-            svc.tell_caregiver(target["id"], patient, True)
-        elif patient:
-            log(actor, patient["patient_id"], "member_add", after=name)
+        svc.invite(actor, family["id"], target, role, elder_name=elder_name,
+                   patient=patient if kind == "caregiver" else None)
+        if patient:
+            log(actor, patient["patient_id"], "invite_send", after=f"{name}（{ROLE_NAMES[role]}）")
         return fresh(actor, patient, family)
 
     route("settings/add/<kind>", "member_add", member_add, ("POST",), needs_patient=False)
@@ -186,12 +204,17 @@ def register_family(route, api, svc, with_cursor):
         if not target:
             raise ApiError("找不到這個人", 404)
         if kind == "caregiver":
+            line_id = next((m["line_user_id"] for m in svc.members(family["id"], "caregiver")
+                            if str(m["id"]) == target["id"]), None)
             svc.unassign(target["id"], patient["user_id"])
+            if line_id:
+                svc.forget_memory(patient["patient_id"], line_id)
             log(actor, patient["patient_id"], "caregiver_remove", before=target["name"])
             svc.tell_caregiver(target["id"], patient, False)
         elif kind == "elder":
             removed = svc.ensure_patient(found["id"])
             svc.remove_elder(family["id"], found["id"], actor["id"])
+            svc.forget_memory(removed)
             log(actor, removed, "elder_remove", before=target["name"])
         else:
             if not family["admin"] or target["id"] == str(actor["id"]):
@@ -200,6 +223,38 @@ def register_family(route, api, svc, with_cursor):
             if patient:
                 log(actor, patient["patient_id"], "member_remove", before=target["name"])
         return fresh(actor, patient, family)
+
+    @api("family")
+    def invite_cancel(actor, _patient, _body, invite_id):
+        patient, family = context(actor)
+        if not family["admin"]:
+            raise ApiError("只有家庭管理員可以取消邀請", 403)
+        if not svc.cancel_invite(family["id"], invite_id):
+            raise ApiError("這個邀請已經回覆過了", 404)
+        if patient:
+            log(actor, patient["patient_id"], "invite_cancel")
+        return fresh(actor, patient, family)
+
+    route("settings/invite/<invite_id>", "invite_cancel", invite_cancel, ("DELETE",), needs_patient=False)
+
+    @api("family")
+    def elder_name(actor, patient, body):
+        """藥袋上的真實姓名。姓名不同時，藥袋會先請上傳者核對。"""
+        svc.rename_patient(patient["patient_id"], _line(body.get("name"), 40, "藥袋上的姓名"), actor["id"])
+        return fresh(actor, patient, context(actor)[1])
+
+    route("settings/elder-name", "elder_name", elder_name, ("POST",))
+
+    @api("family")
+    def followup(actor, patient, body):
+        """回診提醒：開啟後，回診前 3 天通知長者和這位家屬。"""
+        if not isinstance(body.get("enabled"), bool):
+            raise ApiError("設定資料不正確")
+        svc.save_followup(patient["patient_id"], actor["id"], body["enabled"])
+        log(actor, patient["patient_id"], "followup_on" if body["enabled"] else "followup_off")
+        return {"followup": svc.followup(patient["patient_id"], actor["id"])["is_enabled"]}
+
+    route("followup", "followup", followup, ("POST",))
 
     route("settings/<kind>/<user_id>", "member_remove", member_remove, ("DELETE",), needs_patient=False)
 

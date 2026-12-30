@@ -84,7 +84,8 @@ class ScanRAGTests(unittest.TestCase):
         self.assertNotIn('RAG 處理耗時', self.run_scan()['display_text'])
     def test_background_push_keeps_timing_after_long_text(self):
         tree = ast.parse((Path(__file__).resolve().parents[2] / 'app.py').read_text(encoding='utf-8'))
-        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'start_medication_scan_reply')
+        functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                     and n.name in ('start_medication_scan_reply', 'push_scan_result')]
         events = []
         text = '辨識結果' * 3000 + '\nRAG 處理耗時：1.23 秒'
         api = types.SimpleNamespace(close=lambda: events.append('closed'))
@@ -96,14 +97,18 @@ class ScanRAGTests(unittest.TestCase):
         ns = dict(_rag_slots=types.SimpleNamespace(acquire=lambda **kw:True, release=lambda:None),
                   MedicationPerformance=MedicationPerformance, import_message=import_message,
                   app=types.SimpleNamespace(logger=logging.getLogger(__name__)),
-                  process_medication_scan=lambda *a, **kw: {
+                  analyze_medication_scan=lambda *a, **kw: {},
+                  scan_people=lambda scan_id: {'patient_name': '王小明'},
+                  name_check=types.SimpleNamespace(matches=lambda result, name: True),
+                  complete_medication_scan=lambda *a, **kw: {
                       'display_text': text, 'rag': {'status': 'completed'},
                       'prescription_import': summary,
                   },
+                  medication_pick=None, SCAN_FAILED='failed',
                   get_messaging_api=lambda:(api, messaging),
                   PushMessageRequest=lambda **kw:kw, TextMessage=lambda **kw:kw,
                   reply_text=lambda *a:events.append('ack'), threading=types.SimpleNamespace(Thread=ImmediateThread))
-        exec(compile(ast.Module(body=[function], type_ignores=[]), '<push>', 'exec'), ns)
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<push>', 'exec'), ns)
         event = types.SimpleNamespace(source=types.SimpleNamespace(user_id='user'), reply_token='token')
         ns['start_medication_scan_reply'](event, 123, 'test.jpg', '完成\n')
         self.assertEqual(events[0], 'ack')
@@ -114,11 +119,11 @@ class ScanRAGTests(unittest.TestCase):
         self.assertTrue(all(len(m['text']) <= 4000 for p in pushes for m in p['messages']))
     def test_actual_process_enriches_before_save(self):
         tree = ast.parse((Path(__file__).resolve().parents[2] / 'app.py').read_text(encoding='utf-8'))
-        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'process_medication_scan')
+        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'complete_medication_scan')
         saved = []
-        ns = dict(os=os, openai_client=None, analyze_medication_image=lambda **kw: {'display_text':self.text}, enrich_medication_result=mod.enrich_medication_result, save_medication_scan_analysis=lambda scan_id, **kw:saved.append(kw))
+        ns = dict(enrich_medication_result=mod.enrich_medication_result, save_medication_scan_analysis=lambda scan_id, **kw:saved.append(kw))
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<scan>', 'exec'), ns)
-        result = ns['process_medication_scan'](123, 'test.jpg')
+        result = ns['complete_medication_scan'](123, {'display_text': self.text})
         self.assertIn('RAG 處理耗時', result['display_text'])
         self.assertEqual(saved[0]['result'], result)
 
