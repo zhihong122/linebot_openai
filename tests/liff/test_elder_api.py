@@ -1,4 +1,5 @@
 """長者 LIFF API：用假的 svc 與合成資料，不連 LINE、不連正式資料庫。"""
+import io
 import unittest
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -184,6 +185,14 @@ class ElderApi(unittest.TestCase):
         self.svc.reminders.assert_called_with("U-elder", ELDER, {"enabled": False})
         self.assertEqual(data["receipt"]["text"], "服藥提醒：關閉")
         self.assertEqual(self.call("POST", "reminders", {"contact": "abc", "allow": False}).status_code, 400)
+
+    def test_simulated_elder_can_upload_to_test_patient(self):
+        self.svc.get_patient.return_value = {**ELDER, "patient_id": "p-test", "simulated": True}
+        response = self.client.post(
+            "/liff/api/elder/capture/upload", headers={"Authorization": "Bearer t"},
+            data={"photo": (io.BytesIO(b"\xff\xd8\xff\xe0rest"), "photo.jpg")})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.receipts.create.call_args.args[5]["patient_id"], "p-test")
 
     def test_photo_upload_checks_type_and_size(self):
         import io
