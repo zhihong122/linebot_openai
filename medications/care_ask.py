@@ -131,7 +131,7 @@ def detect(question, remembered="en"):
 
 def body_of(answer):
     """去掉後面附加的資料來源和中文警語，只留要翻譯的內容。"""
-    return re.split(r"\n\n(?:資料來源：|⚠️)", answer, maxsplit=1)[0].strip()
+    return re.split(r"\n\n(?:RAG 處理耗時：|資料來源：|⚠️)", answer, maxsplit=1)[0].strip()
 
 
 def compose(language, translated, sources=()):
