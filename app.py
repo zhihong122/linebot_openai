@@ -22,6 +22,7 @@ from Health_Adapter import timeline as health_timeline
 from liff import receipts as liff_receipts
 from liff.care_api import care_language, care_url, register_care
 from liff.elder_api import medications_payload, register_liff
+from phone_calendar import register_phone_calendar
 from openai import OpenAI
 from medications import care_ask, care_log, followups, name_check, reminders, report_words
 from medications.medication_analyzer import analyze_medication_image
@@ -7488,6 +7489,9 @@ LIFF_SERVICES = SimpleNamespace(
         get_db_connection, line_user_id, person=patient, change=change),
 )
 register_liff(app, LIFF_SERVICES)
+phone_calendar = register_phone_calendar(
+    app, secret=CHANNEL_SECRET, now=lambda: taipei_now(),
+    allowed=lambda line_user_id: master_roles.allowed(line_user_id))
 register_care(app, SimpleNamespace(
     **vars(LIFF_SERVICES),
     people=care_people,
@@ -7744,6 +7748,8 @@ def handle_text_message(event):
         if user_id and handle_liff_receipt(event, user_id):
             return
         if master_roles.handle_text(event):
+            return
+        if phone_calendar.handle_text(event, user_id, reply_text):
             return
         user = get_user(user_id) if user_id else None
 
