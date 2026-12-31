@@ -332,6 +332,7 @@ class MenuTest(unittest.TestCase):
         env = dict(get_user_id=lambda event: "E", get_user=lambda uid: {"role": "elderly"},
                    reminders=r, reply_med_reminder=route, parse_qs=parse_qs,
                    master_roles=SimpleNamespace(handle_text=lambda e: False),
+                   phone_calendar=SimpleNamespace(handle_text=lambda e, uid, reply: False), reply_text=Mock(),
                    handle_liff_receipt=lambda event, user_id: False)
         text = load_function("handle_text_message", env)
         postback = load_function("handle_postback", env)
